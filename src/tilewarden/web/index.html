@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>TileWarden Viewer</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+      crossorigin=""
+    />
+    <link rel="stylesheet" href="/static/viewer.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="toolbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>TileWarden</span>
+        </div>
+        <label class="level-control" for="level-select">
+          <span>Level</span>
+          <select id="level-select" disabled></select>
+        </label>
+        <button
+          id="fit-button"
+          class="icon-button"
+          type="button"
+          title="Fit selected extent"
+          aria-label="Fit selected extent"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5M3 8l6-6M21 8l-6-6M3 16l6 6M21 16l-6 6"
+            />
+          </svg>
+        </button>
+        <div id="mode-badge" class="mode-badge">Loading</div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </header>
+
+      <section class="workspace">
+        <aside class="level-summary" aria-label="Selected level summary">
+          <div class="level-summary-header">
+            <p class="eyebrow">Level summary</p>
+            <h1 id="level-summary-title">Loading</h1>
+          </div>
+          <dl id="level-summary-list" class="level-summary-list"></dl>
+        </aside>
+        <div id="map" aria-label="Tile inventory map"></div>
+        <aside id="details" class="details" aria-label="Tile details">
+          <div class="details-header">
+            <div>
+              <p class="eyebrow">Selected tile</p>
+              <h1 id="details-title">No selection</h1>
+            </div>
+            <button
+              id="close-details"
+              class="icon-button"
+              type="button"
+              title="Close details"
+              aria-label="Close details"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <dl id="details-list" class="details-list"></dl>
+          <a
+            id="gcs-link"
+            class="gcs-link"
+            href="#"
+            target="_blank"
+            rel="noreferrer"
+            hidden
+            >Open in Google Cloud</a
+          >
+        </aside>
+      </section>
+    </main>
+
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
+      crossorigin=""
+    ></script>
+    <script src="/static/viewer.js"></script>
+  </body>
+</html>

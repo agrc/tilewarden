@@ -42,9 +42,10 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 
 ```bash
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
+tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
 ```
 
-The command writes one GeoPackage footprint file named `<bucket-name>-tile-footprints.gpkg`, plus a JSON summary file named `<bucket-name>-summary.json`. Each discovered or selected level is stored as a separate GeoPackage layer named like `tile_footprints_l05`.
+The inventory command writes one GeoPackage footprint file named `<bucket-name>-tile-footprints.gpkg`, plus a JSON summary file named `<bucket-name>-summary.json`. Each discovered or selected level is stored as a separate GeoPackage layer named like `tile_footprints_l05`. The GeoPackage also contains a `tile_extents` layer with one dissolved multipart coverage feature per level.
 
 While running in a terminal, the CLI shows progress bars for overall progress, object listing/parsing, and GeoPackage feature writing. Use `--progress always` to force progress output when stderr is redirected, or `--progress never` to disable it. After writing output, the CLI prints the bucket, prefix, layout, matrix set, output directory, skipped object count, excluded-by-level count, total tile count, generated file count, summary JSON path, and a per-level table with tile counts and source date ranges.
 
@@ -80,6 +81,20 @@ Prefixed listing with an explicit project:
 ```bash
 tilewarden inventory my-tile-bucket --output ./inventory --prefix Terrain/ --project my-gcp-project
 ```
+
+## Local Viewer
+
+Open an existing inventory on an interactive map:
+
+```bash
+tilewarden viewer ./inventory/my-tile-bucket-tile-footprints.gpkg
+```
+
+The viewer binds only to `127.0.0.1`, prints its local URL, and opens the default browser. Press Ctrl-C in the terminal to stop it. Use `--no-browser` to start it without opening a browser or `--port` to select a different local port. The adjacent `<bucket-name>-summary.json` is loaded automatically when present; `--summary` can select a different summary file.
+
+Select an inventory level from the toolbar. At map zooms below `level - 3`, the map draws the dissolved coverage extent. At larger scales it queries only the individual tiles intersecting the current viewport. Views containing more than 5,000 tiles remain in extent mode until the map is zoomed in farther. Selecting a tile opens its stored metadata and a link to that object in Google Cloud Console.
+
+Leaflet and the OpenStreetMap basemap are loaded over the internet. Inventory data and queries remain on the local machine, and the viewer does not contact GCS. GeoPackages created before the `tile_extents` layer was introduced can still return individual tile details, but they do not have the small-scale dissolved coverage display; regenerate the inventory to add it.
 
 ## Layouts
 
@@ -124,7 +139,23 @@ Each feature includes:
 - `date_last_modified`
 - `wkid: 3857`
 
-`date_created` comes from the GCS object's `time_created` metadata, and `date_last_modified` comes from the object's `updated` metadata. These fields are nullable when source metadata is unavailable. The JSON summary also includes overall and per-level min/max values for both dates. No bounds output is produced. GeoPackage output includes a spatial index for each level layer.
+`date_created` comes from the GCS object's `time_created` metadata, and `date_last_modified` comes from the object's `updated` metadata. These fields are nullable when source metadata is unavailable. The JSON summary also includes overall and per-level min/max values for both dates. GeoPackage output includes a spatial index for each level layer.
+
+The shared `tile_extents` layer includes:
+
+- `bucket`
+- `prefix`
+- `layout`
+- `matrix_set`
+- `level`
+- `tile_count`
+- `min_column` and `max_column`
+- `min_row` and `max_row`
+- `min_date_created` and `max_date_created`
+- `min_date_last_modified` and `max_date_last_modified`
+- `wkid: 3857`
+
+Each extent feature is a dissolved MultiPolygon in EPSG:3857 and has a spatial index. It is suitable for use in GIS software independently of the local viewer. The original individual tile layers and properties remain unchanged.
 
 ## Cleanup Workflows
 

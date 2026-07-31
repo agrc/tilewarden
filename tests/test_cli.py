@@ -377,3 +377,64 @@ def test_inventory_cli_help_does_not_include_format_option(capsys):
     assert exc_info.value.code == 0
     assert "--format" not in captured.out
     assert "GeoPackage" in captured.out
+
+
+def test_viewer_cli_binds_to_loopback_without_opening_browser(monkeypatch, tmp_path, capsys):
+    geopackage = tmp_path / "tiles.gpkg"
+    geopackage.touch()
+    application = object()
+    events = []
+
+    class FakeServer:
+        server_port = 8123
+
+        def serve_forever(self):
+            events.append("serve")
+
+        def server_close(self):
+            events.append("close")
+
+    monkeypatch.setattr(cli, "create_app", lambda path, summary_path: application)
+
+    def fake_make_server(app, *, host, port):
+        assert app is application
+        assert host == "127.0.0.1"
+        assert port == 8123
+        return FakeServer()
+
+    monkeypatch.setattr(cli, "make_server", fake_make_server)
+    monkeypatch.setattr(
+        cli.webbrowser,
+        "open",
+        lambda _url: pytest.fail("browser should not open"),
+    )
+
+    exit_code = cli.main(["viewer", str(geopackage), "--port", "8123", "--no-browser"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "http://127.0.0.1:8123" in captured.out
+    assert events == ["serve", "close"]
+
+
+def test_viewer_cli_reports_startup_error(monkeypatch, tmp_path, capsys):
+    geopackage = tmp_path / "missing.gpkg"
+    monkeypatch.setattr(
+        cli,
+        "create_app",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(cli.ViewerError("missing")),
+    )
+
+    exit_code = cli.main(["viewer", str(geopackage), "--no-browser"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "Could not start viewer: missing" in captured.err
+
+
+@pytest.mark.parametrize("port", ["0", "65536"])
+def test_viewer_cli_rejects_invalid_port(port, tmp_path):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["viewer", str(tmp_path / "tiles.gpkg"), "--port", port])
+
+    assert exc_info.value.code == 2

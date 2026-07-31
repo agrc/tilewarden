@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from time import perf_counter
@@ -20,6 +21,7 @@ from tilewarden.parsing import (
     LevelParseError,
     parse_level_filter,
 )
+from tilewarden.viewer import ViewerError, create_app, make_server
 
 MATRIX_SETS = ("webmercator",)
 
@@ -36,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "inventory":
         return run_inventory(args, stdout=sys.stdout, stderr=sys.stderr)
+    if args.command == "viewer":
+        return run_viewer(args, stdout=sys.stdout, stderr=sys.stderr)
 
     parser.print_help(sys.stderr)
     return 2
@@ -93,7 +97,63 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "always", "never"),
         help="Show progress bars and ETA. Defaults to auto, which enables progress in terminals.",
     )
+
+    viewer_parser = subparsers.add_parser(
+        "viewer",
+        help="View an inventory GeoPackage on a local map.",
+        description="Serve an existing tilewarden GeoPackage on localhost.",
+    )
+    viewer_parser.add_argument(
+        "geopackage",
+        type=Path,
+        help="GeoPackage created by tilewarden inventory.",
+    )
+    viewer_parser.add_argument(
+        "--summary",
+        type=Path,
+        help="Optional summary JSON. The adjacent summary is discovered by default.",
+    )
+    viewer_parser.add_argument(
+        "--port",
+        type=_port_number,
+        default=8000,
+        help="Local port. Defaults to 8000.",
+    )
+    viewer_parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open the viewer in the default browser.",
+    )
     return parser
+
+
+def run_viewer(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
+    try:
+        application = create_app(args.geopackage, summary_path=args.summary)
+        server = make_server(application, host="127.0.0.1", port=args.port)
+    except (OSError, ViewerError) as exc:
+        print(f"Could not start viewer: {exc}", file=stderr)
+        return 1
+
+    url = f"http://127.0.0.1:{server.server_port}"
+    print(f"TileWarden viewer: {url}", file=stdout)
+    print("Press Ctrl-C to stop.", file=stdout)
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _port_number(value: str) -> int:
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
 
 
 def run_inventory(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
