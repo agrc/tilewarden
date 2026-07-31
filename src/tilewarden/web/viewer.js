@@ -18,6 +18,9 @@ const elements = {
   details: document.querySelector("#details"),
   detailsTitle: document.querySelector("#details-title"),
   detailsList: document.querySelector("#details-list"),
+  tilePreview: document.querySelector("#tile-preview"),
+  tileImage: document.querySelector("#tile-image"),
+  tileImageStatus: document.querySelector("#tile-image-status"),
   closeDetails: document.querySelector("#close-details"),
   gcsLink: document.querySelector("#gcs-link"),
 };
@@ -242,13 +245,31 @@ function openDetails(properties, layer) {
     elements.detailsList.append(term, detail);
   }
   elements.detailsTitle.textContent = `${properties.level}/${properties.column}/${properties.row}`;
+  loadTileImage(properties);
   elements.gcsLink.href = properties.gcs_url;
   elements.gcsLink.hidden = false;
   elements.details.dataset.open = "true";
 }
 
+function loadTileImage(properties) {
+  elements.tilePreview.dataset.loaded = "false";
+  elements.tileImageStatus.textContent = "Loading image";
+  elements.tileImage.alt = `Tile ${properties.level}/${properties.column}/${properties.row}`;
+  elements.tileImage.onload = () => {
+    elements.tilePreview.dataset.loaded = "true";
+  };
+  elements.tileImage.onerror = () => {
+    elements.tilePreview.dataset.loaded = "false";
+    elements.tileImageStatus.textContent = "Image is not publicly accessible";
+  };
+  elements.tileImage.src = properties.image_url;
+}
+
 function closeDetails() {
   clearSelection();
+  elements.tileImage.removeAttribute("src");
+  elements.tileImage.onload = null;
+  elements.tileImage.onerror = null;
   elements.details.dataset.open = "false";
 }
 

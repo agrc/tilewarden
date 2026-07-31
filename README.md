@@ -92,9 +92,9 @@ tilewarden viewer ./inventory/my-tile-bucket-tile-footprints.gpkg
 
 The viewer binds only to `127.0.0.1`, prints its local URL, and opens the default browser. Press Ctrl-C in the terminal to stop it. Use `--no-browser` to start it without opening a browser or `--port` to select a different local port. The adjacent `<bucket-name>-summary.json` is loaded automatically when present; `--summary` can select a different summary file.
 
-Select an inventory level from the toolbar. At map zooms below `level - 3`, the map draws the dissolved coverage extent. At larger scales it queries only the individual tiles intersecting the current viewport. Views containing more than 5,000 tiles remain in extent mode until the map is zoomed in farther. Selecting a tile opens its stored metadata and a link to that object in Google Cloud Console.
+Select an inventory level from the toolbar. At map zooms below `level - 3`, the map draws the dissolved coverage extent. At larger scales it queries only the individual tiles intersecting the current viewport. Views containing more than 5,000 tiles remain in extent mode until the map is zoomed in farther. Selecting a tile opens its stored metadata, a preview of the tile image, and a link to that object in Google Cloud Console.
 
-Leaflet and the OpenStreetMap basemap are loaded over the internet. Inventory data and queries remain on the local machine, and the viewer does not contact GCS. GeoPackages created before the `tile_extents` layer was introduced can still return individual tile details, but they do not have the small-scale dissolved coverage display; regenerate the inventory to add it.
+Leaflet and the OpenStreetMap basemap are loaded over the internet. Inventory data and queries remain on the local machine. Tile previews are requested directly by the browser from the object's public `storage.googleapis.com` URL; the local server does not download objects or use Google credentials. Private or missing objects display an unavailable message instead of an image. GeoPackages created before the `tile_extents` layer was introduced can still return individual tile details, but they do not have the small-scale dissolved coverage display; regenerate the inventory to add it.
 
 ## Layouts
 

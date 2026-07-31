@@ -159,6 +159,10 @@ class InventoryGeoPackage:
                 _gcs_console_url(bucket, blob_name)
                 for bucket, blob_name in zip(frame["bucket"], frame["blob_name"], strict=True)
             ]
+            frame["image_url"] = [
+                _public_gcs_url(bucket, blob_name)
+                for bucket, blob_name in zip(frame["bucket"], frame["blob_name"], strict=True)
+            ]
             frame = frame.to_crs(epsg=4326)
         return _feature_collection(frame, truncated=truncated)
 
@@ -276,3 +280,9 @@ def _gcs_console_url(bucket: object, blob_name: object) -> str:
     return (
         f"https://console.cloud.google.com/storage/browser/_details/{encoded_bucket}/{encoded_blob}"
     )
+
+
+def _public_gcs_url(bucket: object, blob_name: object) -> str:
+    encoded_bucket = quote(str(bucket), safe="")
+    encoded_blob = quote(str(blob_name), safe="/")
+    return f"https://storage.googleapis.com/{encoded_bucket}/{encoded_blob}"

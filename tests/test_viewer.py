@@ -84,6 +84,9 @@ def test_tiles_filters_by_webmercator_bbox_and_adds_gcs_url(viewer_app):
     assert properties["row"] == 0
     assert properties["blob_name"] == "Terrain/2/0/0"
     assert properties["gcs_url"].endswith("/example-bucket/Terrain/2/0/0")
+    assert properties["image_url"] == (
+        "https://storage.googleapis.com/example-bucket/Terrain/2/0/0"
+    )
 
 
 @pytest.mark.parametrize(
