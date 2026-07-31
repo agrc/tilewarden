@@ -73,6 +73,34 @@ select {
     linear-gradient(transparent 43%, var(--accent) 43% 57%, transparent 57%);
 }
 
+.bucket-identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+  max-width: min(32vw, 360px);
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+}
+
+.bucket-label {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  text-transform: uppercase;
+}
+
+.bucket-name {
+  overflow: hidden;
+  color: var(--accent-dark);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .level-control {
   display: flex;
   align-items: center;
@@ -346,6 +374,10 @@ select {
 
   .brand {
     width: 100%;
+  }
+
+  .bucket-identity {
+    max-width: calc(100vw - 150px);
   }
 
   .level-control {

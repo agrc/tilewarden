@@ -9,6 +9,7 @@ L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
 }).addTo(map);
 
 const elements = {
+  bucketName: document.querySelector("#bucket-name"),
   level: document.querySelector("#level-select"),
   fit: document.querySelector("#fit-button"),
   mode: document.querySelector("#mode-badge"),
@@ -86,6 +87,8 @@ async function fetchJson(url) {
 async function loadMetadata() {
   try {
     state.metadata = await fetchJson("/api/metadata");
+    elements.bucketName.textContent = state.metadata.summary.bucket;
+    elements.bucketName.title = state.metadata.summary.bucket;
     for (const level of state.metadata.levels) {
       const option = document.createElement("option");
       option.value = String(level.level);
