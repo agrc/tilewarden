@@ -1,8 +1,8 @@
 # TileWarden
 
-`tilewarden` is a read-only CLI for inventorying tiled map objects in a Google Cloud Storage bucket and writing tile footprints to per-level GeoPackage layers.
+`tilewarden` inventories tiled map objects in Google Cloud Storage, writes per-level GeoPackage footprints, and provides a reviewed, generation-guarded cleanup workflow for tiles outside a keep extent.
 
-The project targets XYZ-style Web Mercator tiles in EPSG:3857. It lists bucket objects, parses tile coordinates from object names, and writes local GeoPackage footprint files plus a JSON summary. It never uploads, deletes, rewrites, patches, or mutates bucket metadata.
+The project targets XYZ-style Web Mercator tiles in EPSG:3857. `inventory`, `viewer`, and `cleanup plan` are read-only. `cleanup apply` is intentionally separate and deletes only exact objects from a reviewed manifest.
 
 ## Install for development
 
@@ -34,7 +34,7 @@ You can pass `--project <project>` when the storage client should be created for
 
 Running `tilewarden` against a real Google Cloud Storage bucket can incur Google Cloud costs even though the tool is read-only. The CLI lists objects with the Cloud Storage API, and object listing requests are billed by Google Cloud as Cloud Storage operations, typically Class A operations. The exact cost depends on your bucket location, storage class, namespace type, free-tier eligibility, and current Google Cloud pricing.
 
-The tool does not download tile object contents and does not upload, delete, rewrite, patch, or mutate bucket metadata. Its GCP usage is limited to listing object names and object metadata from the target bucket and prefix. For very large buckets, listing can require many paginated API requests, so use `--prefix` and `--levels` where practical to limit the inventory scope.
+Inventory does not download tile contents. It lists object names and metadata, including generation and byte size. For very large buckets, listing can require many paginated Class A requests, so use `--prefix` and `--levels` where practical. Cleanup apply issues one generation-guarded delete request per manifest object; deletion operations and any early-deletion charges are billed according to the bucket's current Google Cloud pricing and storage class.
 
 Running the local test suite does not contact Google Cloud; tests use fakes and local temporary files.
 
@@ -43,6 +43,8 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 ```bash
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
 tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
+tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.geojson|keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
+tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--yes --confirm-bucket <bucket>]
 ```
 
 The inventory command writes one GeoPackage footprint file named `<bucket-name>-tile-footprints.gpkg`, plus a JSON summary file named `<bucket-name>-summary.json`. Each discovered or selected level is stored as a separate GeoPackage layer named like `tile_footprints_l05`. The GeoPackage also contains a `tile_extents` layer with one dissolved multipart coverage feature per level.
@@ -110,7 +112,7 @@ Supported layouts are:
 
 WMTS defines `TileMatrix`, `TileRow`, and `TileCol`, but actual REST paths are service-specific. Use an explicit layout when `auto` would be ambiguous or when the object path stores row before column.
 
-Every GeoPackage feature preserves the original `blob_name` property so later cleanup workflows can map a footprint back to the exact bucket object. Features also include the source object's GCS creation and last-modified timestamps when Cloud Storage returns them.
+Every GeoPackage feature preserves the original `blob_name`, immutable GCS `generation`, and `size_bytes` so cleanup can target the exact reviewed object version. Features also include creation and last-modified timestamps when Cloud Storage returns them.
 
 ## Matrix Set
 
@@ -135,6 +137,8 @@ Each feature includes:
 - `column`
 - `row`
 - `blob_name`
+- `generation`
+- `size_bytes`
 - `date_created`
 - `date_last_modified`
 - `wkid: 3857`
@@ -157,6 +161,46 @@ The shared `tile_extents` layer includes:
 
 Each extent feature is a dissolved MultiPolygon in EPSG:3857 and has a spatial index. It is suitable for use in GIS software independently of the local viewer. The original individual tile layers and properties remain unchanged.
 
-## Cleanup Workflows
+## Cleanup Workflow
 
-Deletion is intentionally separate from inventory. This command only lists bucket objects and writes local files. A future cleanup workflow can compare inventory against a desired extent, write a dry-run manifest of blob names, and require a separate explicit delete command to act on that manifest.
+Create an inventory after upgrading so every tile includes its GCS generation, then supply a WGS84 GeoJSON or GeoPackage Polygon or MultiPolygon describing the area to keep:
+
+```bash
+tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
+	--level 18 \
+	--extent ./keep.geojson \
+	--output ./cleanup
+```
+
+Any tile intersecting or touching the keep extent is retained. Only fully disjoint tiles become candidates. Planning is local and read-only; it writes a review GeoPackage and a JSON manifest containing exact blob names and generations. It refuses a plan that selects every tile unless `--allow-delete-all` is supplied, and it does not replace existing artifacts unless `--overwrite` is supplied.
+
+For a GeoPackage, append the layer name to the file path with `/`, for example:
+
+```bash
+tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
+	--level 18 \
+	--extent ./keep.gpkg/utah_keep \
+	--output ./cleanup
+```
+
+A GeoPackage with one vector layer uses that layer automatically. A GeoPackage with multiple vector layers must include the layer suffix. The selected layer must contain only Polygon or MultiPolygon features and use WGS84 coordinates (EPSG:4326); all of its features are dissolved into one keep extent.
+
+Review the candidates on the local map:
+
+```bash
+tilewarden viewer ./cleanup/tiles-cleanup-l18-plan.gpkg
+```
+
+The green geometry is the keep extent and red geometry marks deletion candidates. The viewer has no deletion endpoint or control.
+
+After review, apply the exact manifest:
+
+```bash
+tilewarden cleanup apply ./cleanup/tiles-cleanup-l18-manifest.json
+```
+
+Interactive apply requires typing the bucket name and candidate count. Non-interactive use requires both `--yes` and an exact `--confirm-bucket <bucket>`. Every delete uses GCS `if_generation_match`: if an object was replaced after planning, its generation changes and the newer object is preserved. Objects created after inventory are not in the manifest and are untouched.
+
+An audit JSONL file is flushed after every attempt and records deleted, already-missing, generation-mismatch, and failed outcomes. Generation mismatches and failures produce a nonzero exit code. Deletion has no guaranteed undo; recovery depends on bucket soft-delete, versioning, retention, and lifecycle configuration.
+
+The applying identity needs permission to delete objects, normally `storage.objects.delete`, in addition to any permissions used for inventory. Use a narrowly scoped identity and review the bucket's retention and soft-delete settings before applying a plan.

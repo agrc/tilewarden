@@ -1,11 +1,15 @@
+from google.api_core.exceptions import BadRequest, NotFound, PreconditionFailed
+
 from tilewarden import gcs
 
 
 class FakeBlob:
-    def __init__(self, name, *, time_created=None, updated=None):
+    def __init__(self, name, *, time_created=None, updated=None, generation=None, size=None):
         self.name = name
         self.time_created = time_created
         self.updated = updated
+        self.generation = generation
+        self.size = size
 
 
 class FakeBucket:
@@ -18,7 +22,13 @@ class FakeBucket:
                 FakeBlob("Terrain/1/0/1", time_created="created-1", updated="updated-1"),
             ],
             "Terrain/": [
-                FakeBlob("Terrain/1/0/0", time_created="created-0", updated="updated-0"),
+                FakeBlob(
+                    "Terrain/1/0/0",
+                    time_created="created-0",
+                    updated="updated-0",
+                    generation=123,
+                    size=456,
+                ),
                 FakeBlob("Terrain/1/0/1", time_created="created-1", updated="updated-1"),
             ],
             "Terrain/1/": [
@@ -32,6 +42,15 @@ class FakeBucket:
     def list_blobs(self, prefix=None, max_results=None):
         self.calls.append((prefix, max_results))
         return list(self.responses.get(prefix, []))
+
+    def delete_blob(self, blob_name, *, if_generation_match):
+        self.calls.append((blob_name, if_generation_match))
+        if blob_name == "missing":
+            raise NotFound("missing")
+        if blob_name == "replaced":
+            raise PreconditionFailed("replaced")
+        if blob_name == "failed":
+            raise BadRequest("failed")
 
 
 class FakeClient:
@@ -72,6 +91,8 @@ def test_list_source_objects_uses_storage_client_bucket_and_prefix(monkeypatch):
         "updated-0",
         "updated-1",
     ]
+    assert source_objects[0].generation == "123"
+    assert source_objects[0].size_bytes == 456
     assert FakeClient.created_with_project == "proj"
     assert FakeClient.bucket_instance.calls == [("Terrain/", None)]
 
@@ -133,3 +154,35 @@ def test_list_source_objects_falls_back_to_broad_listing_without_resolved_prefix
         "Terrain/1/0/1",
     ]
     assert FakeClient.bucket_instance.calls == [(None, None)]
+
+
+def test_delete_source_objects_uses_exact_names_and_generation_preconditions(monkeypatch):
+    FakeClient.bucket_instance = FakeBucket()
+    monkeypatch.setattr(gcs.storage, "Client", FakeClient)
+    candidates = [
+        {"blob_name": "deleted", "generation": "100"},
+        {"blob_name": "missing", "generation": "101"},
+        {"blob_name": "replaced", "generation": "102"},
+        {"blob_name": "failed", "generation": "103"},
+    ]
+
+    results = list(
+        gcs.delete_source_objects(
+            bucket_name="tiles",
+            candidates=candidates,
+            project="proj",
+        )
+    )
+
+    assert [(result.blob_name, result.outcome) for result in results] == [
+        ("deleted", "deleted"),
+        ("missing", "already_missing"),
+        ("replaced", "generation_mismatch"),
+        ("failed", "failed"),
+    ]
+    assert FakeClient.bucket_instance.calls == [
+        ("deleted", 100),
+        ("missing", 101),
+        ("replaced", 102),
+        ("failed", 103),
+    ]

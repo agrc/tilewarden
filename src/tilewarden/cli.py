@@ -12,6 +12,12 @@ from typing import Protocol, TextIO
 
 import humanize
 
+from tilewarden.cleanup import (
+    CleanupError,
+    apply_cleanup_manifest,
+    create_cleanup_plan,
+    load_cleanup_manifest,
+)
 from tilewarden.gcs import GCSListingError, discover_listing_parameters, list_source_objects
 from tilewarden.inventory import build_inventory
 from tilewarden.output import write_inventory_outputs
@@ -40,6 +46,15 @@ def main(argv: list[str] | None = None) -> int:
         return run_inventory(args, stdout=sys.stdout, stderr=sys.stderr)
     if args.command == "viewer":
         return run_viewer(args, stdout=sys.stdout, stderr=sys.stderr)
+    if args.command == "cleanup" and args.cleanup_command == "plan":
+        return run_cleanup_plan(args, stdout=sys.stdout, stderr=sys.stderr)
+    if args.command == "cleanup" and args.cleanup_command == "apply":
+        return run_cleanup_apply(
+            args,
+            stdin=sys.stdin,
+            stdout=sys.stdout,
+            stderr=sys.stderr,
+        )
 
     parser.print_help(sys.stderr)
     return 2
@@ -124,7 +139,188 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not open the viewer in the default browser.",
     )
+
+    cleanup_parser = subparsers.add_parser(
+        "cleanup",
+        help="Plan or apply removal of tiles outside a keep extent.",
+    )
+    cleanup_subparsers = cleanup_parser.add_subparsers(dest="cleanup_command", required=True)
+    plan_parser = cleanup_subparsers.add_parser(
+        "plan",
+        help="Create read-only cleanup review artifacts.",
+        description=(
+            "Compare one inventory level with a WGS84 keep extent and write "
+            "a review GeoPackage plus an exact deletion manifest."
+        ),
+    )
+    plan_parser.add_argument(
+        "inventory",
+        type=Path,
+        help="GeoPackage created by tilewarden inventory.",
+    )
+    plan_parser.add_argument("--level", type=int, required=True, help="Tile level to review.")
+    plan_parser.add_argument(
+        "--extent",
+        type=str,
+        required=True,
+        help="WGS84 Polygon or MultiPolygon extent, optionally as file.gpkg/layer.",
+    )
+    plan_parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output directory for the review GeoPackage and manifest.",
+    )
+    plan_parser.add_argument(
+        "--allow-delete-all",
+        action="store_true",
+        help="Allow a plan containing every tile at the selected level.",
+    )
+    plan_parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace existing cleanup plan artifacts.",
+    )
+    apply_parser = cleanup_subparsers.add_parser(
+        "apply",
+        help="Delete only the exact objects in a reviewed cleanup manifest.",
+        description=(
+            "Apply a reviewed cleanup manifest using GCS generation preconditions. "
+            "Objects replaced since planning are not deleted."
+        ),
+    )
+    apply_parser.add_argument("manifest", type=Path, help="Cleanup manifest JSON to apply.")
+    apply_parser.add_argument(
+        "--project", help="Optional Google Cloud project for the storage client."
+    )
+    apply_parser.add_argument(
+        "--progress",
+        default="auto",
+        choices=("auto", "always", "never"),
+        help="Show deletion progress. Defaults to auto.",
+    )
+    apply_parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Enable non-interactive apply; requires --confirm-bucket.",
+    )
+    apply_parser.add_argument(
+        "--confirm-bucket",
+        help="Exact bucket confirmation required with --yes.",
+    )
     return parser
+
+
+def run_cleanup_plan(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
+    try:
+        result = create_cleanup_plan(
+            args.inventory,
+            level=args.level,
+            extent_path=args.extent,
+            output_dir=args.output,
+            allow_delete_all=args.allow_delete_all,
+            overwrite=args.overwrite,
+        )
+    except CleanupError as exc:
+        print(f"Could not create cleanup plan: {exc}", file=stderr)
+        return 2
+
+    candidate_percent = result.candidate_count / result.total_count * 100
+    print("Cleanup plan created (no objects deleted)", file=stdout)
+    print(f"Plan ID: {result.plan_id}", file=stdout)
+    print(f"Total tiles: {result.total_count:,}", file=stdout)
+    print(f"Retained tiles: {result.retained_count:,}", file=stdout)
+    print(
+        f"Deletion candidates: {result.candidate_count:,} ({candidate_percent:.2f}%)",
+        file=stdout,
+    )
+    print(
+        f"Candidate size: {humanize.naturalsize(result.candidate_size_bytes, binary=True)}",
+        file=stdout,
+    )
+    print(f"Review GeoPackage: {result.geopackage}", file=stdout)
+    print(f"Deletion manifest: {result.manifest}", file=stdout)
+    print(f"Review command: tilewarden viewer {result.geopackage}", file=stdout)
+    return 0
+
+
+def run_cleanup_apply(
+    args: argparse.Namespace,
+    *,
+    stdin: TextIO,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    try:
+        manifest = load_cleanup_manifest(args.manifest)
+    except CleanupError as exc:
+        print(f"Could not apply cleanup manifest: {exc}", file=stderr)
+        return 2
+
+    bucket = str(manifest["bucket"])
+    candidate_count = len(manifest["candidates"])
+    print("Cleanup manifest ready to apply", file=stdout)
+    print(f"Plan ID: {manifest['plan_id']}", file=stdout)
+    print(f"Bucket: {bucket}", file=stdout)
+    print(f"Level: {manifest['level']}", file=stdout)
+    print(f"Deletion candidates: {candidate_count:,}", file=stdout)
+    print(f"Boundary rule: {manifest['boundary_rule']}", file=stdout)
+
+    if args.yes or args.confirm_bucket is not None:
+        if not args.yes or args.confirm_bucket != bucket:
+            print(
+                f"Non-interactive apply requires --yes and --confirm-bucket {bucket}.",
+                file=stderr,
+            )
+            return 2
+    else:
+        if not stdin.isatty():
+            print(
+                "Refusing non-interactive deletion without --yes and --confirm-bucket.",
+                file=stderr,
+            )
+            return 2
+        expected = f"{bucket} {candidate_count}"
+        print(f"Type '{expected}' to delete these objects: ", end="", file=stdout, flush=True)
+        if stdin.readline().strip() != expected:
+            print("Confirmation did not match; no objects were deleted.", file=stderr)
+            return 2
+
+    progress_bar = _make_progress_bar(
+        enabled=_should_show_progress(args.progress, stderr),
+        stderr=stderr,
+        total=candidate_count,
+        desc="Deleting manifest objects",
+        unit=" objects",
+        bar_format=(
+            "{desc}: {percentage:3.0f}%|{bar}| "
+            "{n:,.0f}/{total:,.0f} objects [{elapsed}<{remaining}, {rate_fmt}]"
+        ),
+    )
+    try:
+        result = apply_cleanup_manifest(
+            args.manifest,
+            project=args.project,
+            expected_plan_id=str(manifest["plan_id"]),
+            expected_bucket=bucket,
+            expected_candidate_count=candidate_count,
+            progress=_progress_update(progress_bar),
+        )
+    except CleanupError as exc:
+        print(f"Could not apply cleanup manifest: {exc}", file=stderr)
+        return 1
+    finally:
+        if progress_bar is not None:
+            progress_bar.close()
+
+    print(f"Deleted: {result.deleted_count:,}", file=stdout)
+    print(f"Already missing: {result.already_missing_count:,}", file=stdout)
+    print(f"Generation mismatches: {result.generation_mismatch_count:,}", file=stdout)
+    print(f"Failed: {result.failed_count:,}", file=stdout)
+    print(f"Audit log: {result.audit_path}", file=stdout)
+    if result.generation_mismatch_count or result.failed_count:
+        return 1
+    return 0
 
 
 def run_viewer(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:

@@ -13,8 +13,17 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import geopandas as gpd
 
+from tilewarden.cleanup import (
+    CANDIDATE_EXTENT_LAYER,
+    CANDIDATES_LAYER,
+    KEEP_EXTENT_LAYER,
+    CleanupError,
+    load_cleanup_manifest,
+)
+
 MAX_TILE_FEATURES = 5_000
 _DETAIL_LAYER_PATTERN = re.compile(r"tile_footprints_l(\d+)")
+CLEANUP_REVIEW_LAYERS = frozenset({CANDIDATES_LAYER, CANDIDATE_EXTENT_LAYER, KEEP_EXTENT_LAYER})
 
 
 class ViewerError(ValueError):
@@ -173,8 +182,71 @@ class InventoryGeoPackage:
             raise ViewerError(f"Level {level} is not available.") from exc
 
 
+class CleanupGeoPackage:
+    def __init__(self, path: Path) -> None:
+        self.path = path.resolve()
+        if not self.path.is_file():
+            raise ViewerError(f"GeoPackage does not exist: {path}")
+        layers = _geopackage_layers(self.path)
+        if not CLEANUP_REVIEW_LAYERS <= layers:
+            raise ViewerError("GeoPackage is missing cleanup review layers.")
+        suffix = "-plan.gpkg"
+        if not self.path.name.endswith(suffix):
+            raise ViewerError("Cleanup review GeoPackage name must end with -plan.gpkg.")
+        self.manifest_path = self.path.with_name(
+            f"{self.path.name.removesuffix(suffix)}-manifest.json"
+        )
+        try:
+            self.summary = load_cleanup_manifest(self.manifest_path)
+        except CleanupError as exc:
+            raise ViewerError(str(exc)) from exc
+        self.level = int(self.summary["level"])
+        self.plan_id = str(self.summary["plan_id"])
+        keep = gpd.read_file(self.path, layer=KEEP_EXTENT_LAYER)
+        if keep.empty or set(keep["plan_id"].astype(str)) != {self.plan_id}:
+            raise ViewerError("Cleanup review GeoPackage does not match its manifest.")
+
+    def level_metadata(self) -> list[dict[str, object]]:
+        extent = gpd.read_file(self.path, layer=CANDIDATE_EXTENT_LAYER)
+        summary = self.summary["summary"]
+        return [
+            {
+                "level": self.level,
+                "tile_count": int(summary["candidate_count"]),
+                "bounds": list(extent.total_bounds),
+                "has_extent": True,
+            }
+        ]
+
+    def geometry_layer(self, layer: str) -> dict[str, object]:
+        frame = gpd.read_file(self.path, layer=layer)
+        return _feature_collection(frame.to_crs(epsg=4326), truncated=False)
+
+    def candidates(self, bbox: tuple[float, float, float, float]) -> dict[str, object]:
+        frame = gpd.read_file(
+            self.path,
+            layer=CANDIDATES_LAYER,
+            bbox=bbox,
+            rows=slice(0, MAX_TILE_FEATURES + 1),
+        )
+        truncated = len(frame) > MAX_TILE_FEATURES
+        if truncated:
+            frame = frame.iloc[:MAX_TILE_FEATURES].copy()
+        if not frame.empty:
+            frame["gcs_url"] = [
+                _gcs_console_url(bucket, blob_name)
+                for bucket, blob_name in zip(frame["bucket"], frame["blob_name"], strict=True)
+            ]
+            frame["image_url"] = [
+                _public_gcs_url(bucket, blob_name)
+                for bucket, blob_name in zip(frame["bucket"], frame["blob_name"], strict=True)
+            ]
+            frame = frame.to_crs(epsg=4326)
+        return _feature_collection(frame, truncated=truncated)
+
+
 class ViewerApplication:
-    def __init__(self, source: InventoryGeoPackage) -> None:
+    def __init__(self, source: InventoryGeoPackage | CleanupGeoPackage) -> None:
         self.source = source
         self.web_dir = Path(__file__).with_name("web")
 
@@ -182,14 +254,31 @@ class ViewerApplication:
         parsed = urlsplit(target)
         path = unquote(parsed.path)
         if path == "/api/metadata":
+            cleanup_mode = isinstance(self.source, CleanupGeoPackage)
             return _json_response(
                 200,
                 {
+                    "mode": "cleanup" if cleanup_mode else "inventory",
                     "levels": self.source.level_metadata(),
-                    "has_extents": self.source.has_extents,
+                    "has_extents": True if cleanup_mode else self.source.has_extents,
                     "summary": self.source.summary,
                 },
             )
+
+        if isinstance(self.source, CleanupGeoPackage):
+            try:
+                if path == "/api/cleanup/keep-extent":
+                    return _json_response(200, self.source.geometry_layer(KEEP_EXTENT_LAYER))
+                if path == "/api/cleanup/candidate-extent":
+                    return _json_response(200, self.source.geometry_layer(CANDIDATE_EXTENT_LAYER))
+                if path == "/api/cleanup/candidates":
+                    query = parse_qs(parsed.query)
+                    bbox = _parse_bbox(query.get("bbox", [None])[0])
+                    return _json_response(200, self.source.candidates(bbox))
+            except ViewerError as exc:
+                return _json_response(400, {"error": str(exc)})
+            except Exception as exc:
+                return _json_response(400, {"error": str(exc)})
 
         match = re.fullmatch(r"/api/levels/(\d+)/(extent|tiles)", path)
         if match is not None:
@@ -221,7 +310,22 @@ def create_app(
     *,
     summary_path: Path | None = None,
 ) -> ViewerApplication:
+    layers = _geopackage_layers(geopackage_path)
+    if CLEANUP_REVIEW_LAYERS <= layers:
+        if summary_path is not None:
+            raise ViewerError("--summary is not supported for cleanup review GeoPackages.")
+        return ViewerApplication(CleanupGeoPackage(geopackage_path))
     return ViewerApplication(InventoryGeoPackage(geopackage_path, summary_path))
+
+
+def _geopackage_layers(path: Path) -> set[str]:
+    if not path.is_file():
+        raise ViewerError(f"GeoPackage does not exist: {path}")
+    try:
+        with sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True) as connection:
+            return {row[0] for row in connection.execute("SELECT table_name FROM gpkg_contents")}
+    except sqlite3.Error as exc:
+        raise ViewerError(f"Could not read GeoPackage: {exc}") from exc
 
 
 def make_server(

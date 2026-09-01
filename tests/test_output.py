@@ -12,11 +12,20 @@ from tilewarden.inventory import SourceObject, build_inventory
 from tilewarden.output import write_inventory_outputs
 
 
-def source_object(name, *, date_created=None, date_last_modified=None):
+def source_object(
+    name,
+    *,
+    date_created=None,
+    date_last_modified=None,
+    generation=None,
+    size_bytes=None,
+):
     return SourceObject(
         name=name,
         date_created=date_created,
         date_last_modified=date_last_modified,
+        generation=generation,
+        size_bytes=size_bytes,
     )
 
 
@@ -32,6 +41,8 @@ def test_write_inventory_outputs_creates_geopackage_and_summary(tmp_path):
                 "Terrain/1/0/0",
                 date_created=date_created_0,
                 date_last_modified=date_last_modified_0,
+                generation="123",
+                size_bytes=456,
             ),
             source_object(
                 "Terrain/1/1/1",
@@ -75,8 +86,8 @@ def test_write_inventory_outputs_creates_geopackage_and_summary(tmp_path):
         feature_count = connection.execute("SELECT COUNT(*) FROM tile_footprints_l01").fetchone()[0]
         properties = connection.execute(
             """
-            SELECT bucket, prefix, layout, matrix_set, blob_name, date_created,
-                date_last_modified, wkid
+            SELECT bucket, prefix, layout, matrix_set, blob_name, generation,
+                size_bytes, date_created, date_last_modified, wkid
             FROM tile_footprints_l01
             ORDER BY row, column
             LIMIT 1
@@ -98,6 +109,8 @@ def test_write_inventory_outputs_creates_geopackage_and_summary(tmp_path):
         "prefix/z/x/y",
         "webmercator",
         "Terrain/1/0/0",
+        "123",
+        456,
         date_created_0.isoformat(),
         date_last_modified_0.isoformat(),
         3857,
@@ -124,6 +137,8 @@ def test_write_inventory_outputs_creates_geopackage_and_summary(tmp_path):
     assert written_summary["max_date_created"] == date_created_1.isoformat()
     assert written_summary["min_date_last_modified"] == date_last_modified_0.isoformat()
     assert written_summary["max_date_last_modified"] == date_last_modified_1.isoformat()
+    assert written_summary["total_size_bytes"] == 456
+    assert written_summary["levels_summary"][1]["size_bytes"] == 456
     assert written_summary["levels_summary"][1]["min_column"] == 0
     assert written_summary["levels_summary"][1]["max_row"] == 1
     assert written_summary["levels_summary"][1]["min_date_created"] == date_created_0.isoformat()

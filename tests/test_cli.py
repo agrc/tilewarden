@@ -4,6 +4,7 @@ import sys
 import types
 from datetime import UTC, datetime
 from io import StringIO
+from types import SimpleNamespace
 
 import pytest
 
@@ -430,6 +431,228 @@ def test_viewer_cli_reports_startup_error(monkeypatch, tmp_path, capsys):
     captured = capsys.readouterr()
     assert exit_code == 1
     assert "Could not start viewer: missing" in captured.err
+
+
+def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
+    inventory = tmp_path / "inventory.gpkg"
+    extent = tmp_path / "keep.geojson"
+    extent_source = f"{extent}/keep"
+    output = tmp_path / "cleanup"
+    review = output / "tiles-cleanup-l02-plan.gpkg"
+    manifest = output / "tiles-cleanup-l02-manifest.json"
+
+    def fake_create_cleanup_plan(
+        inventory_path,
+        *,
+        level,
+        extent_path,
+        output_dir,
+        allow_delete_all,
+        overwrite,
+    ):
+        assert inventory_path == inventory
+        assert level == 2
+        assert extent_path == extent_source
+        assert output_dir == output
+        assert allow_delete_all is True
+        assert overwrite is True
+        return SimpleNamespace(
+            geopackage=review,
+            manifest=manifest,
+            plan_id="abc123",
+            total_count=4,
+            retained_count=3,
+            candidate_count=1,
+            candidate_size_bytes=1024,
+        )
+
+    monkeypatch.setattr(cli, "create_cleanup_plan", fake_create_cleanup_plan)
+
+    exit_code = cli.main(
+        [
+            "cleanup",
+            "plan",
+            str(inventory),
+            "--level",
+            "2",
+            "--extent",
+            extent_source,
+            "--output",
+            str(output),
+            "--allow-delete-all",
+            "--overwrite",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "no objects deleted" in captured.out
+    assert "Deletion candidates: 1 (25.00%)" in captured.out
+    assert "Candidate size: 1.0 KiB" in captured.out
+    assert f"tilewarden viewer {review}" in captured.out
+    assert captured.err == ""
+
+
+def test_cleanup_plan_cli_reports_safety_error(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        cli,
+        "create_cleanup_plan",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(cli.CleanupError("unsafe plan")),
+    )
+
+    exit_code = cli.main(
+        [
+            "cleanup",
+            "plan",
+            str(tmp_path / "inventory.gpkg"),
+            "--level",
+            "2",
+            "--extent",
+            str(tmp_path / "keep.geojson"),
+            "--output",
+            str(tmp_path),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert "Could not create cleanup plan: unsafe plan" in captured.err
+
+
+def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, tmp_path, capsys):
+    manifest_path = tmp_path / "cleanup-manifest.json"
+    manifest = {
+        "plan_id": "abc123",
+        "bucket": "tiles",
+        "level": 2,
+        "boundary_rule": "retain_intersecting_or_touching",
+        "candidates": [{"blob_name": "2/3/3", "generation": "100"}],
+    }
+    monkeypatch.setattr(cli, "load_cleanup_manifest", lambda _path: manifest)
+    applied = []
+
+    def fake_apply_cleanup_manifest(
+        path,
+        *,
+        project,
+        expected_plan_id,
+        expected_bucket,
+        expected_candidate_count,
+        progress,
+    ):
+        applied.append(
+            (
+                path,
+                project,
+                expected_plan_id,
+                expected_bucket,
+                expected_candidate_count,
+            )
+        )
+        return SimpleNamespace(
+            deleted_count=1,
+            already_missing_count=0,
+            generation_mismatch_count=0,
+            failed_count=0,
+            audit_path=tmp_path / "audit.jsonl",
+        )
+
+    monkeypatch.setattr(
+        cli,
+        "apply_cleanup_manifest",
+        fake_apply_cleanup_manifest,
+    )
+
+    exit_code = cli.main(
+        [
+            "cleanup",
+            "apply",
+            str(manifest_path),
+            "--yes",
+            "--confirm-bucket",
+            "tiles",
+            "--project",
+            "proj",
+            "--progress",
+            "never",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert applied == [(manifest_path, "proj", "abc123", "tiles", 1)]
+    assert "Deleted: 1" in captured.out
+    assert "Generation mismatches: 0" in captured.out
+
+
+def test_cleanup_apply_cli_refuses_noninteractive_input(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        cli,
+        "load_cleanup_manifest",
+        lambda _path: {
+            "plan_id": "abc123",
+            "bucket": "tiles",
+            "level": 2,
+            "boundary_rule": "retain_intersecting_or_touching",
+            "candidates": [{"blob_name": "2/3/3", "generation": "100"}],
+        },
+    )
+    monkeypatch.setattr(
+        cli,
+        "apply_cleanup_manifest",
+        lambda *_args, **_kwargs: pytest.fail("apply should not run"),
+    )
+
+    exit_code = cli.main(["cleanup", "apply", str(tmp_path / "manifest.json")])
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert "Refusing non-interactive deletion" in captured.err
+
+
+def test_cleanup_apply_cli_requires_typed_bucket_and_count(monkeypatch, tmp_path, capsys):
+    class FakeTty(StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(cli.sys, "stdin", FakeTty("tiles 1\n"))
+    monkeypatch.setattr(
+        cli,
+        "load_cleanup_manifest",
+        lambda _path: {
+            "plan_id": "abc123",
+            "bucket": "tiles",
+            "level": 2,
+            "boundary_rule": "retain_intersecting_or_touching",
+            "candidates": [{"blob_name": "2/3/3", "generation": "100"}],
+        },
+    )
+    monkeypatch.setattr(
+        cli,
+        "apply_cleanup_manifest",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            deleted_count=0,
+            already_missing_count=1,
+            generation_mismatch_count=0,
+            failed_count=0,
+            audit_path=tmp_path / "audit.jsonl",
+        ),
+    )
+
+    exit_code = cli.main(
+        [
+            "cleanup",
+            "apply",
+            str(tmp_path / "manifest.json"),
+            "--progress",
+            "never",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "Type 'tiles 1'" in captured.out
+    assert "Already missing: 1" in captured.out
 
 
 @pytest.mark.parametrize("port", ["0", "65536"])

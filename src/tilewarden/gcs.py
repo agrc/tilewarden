@@ -1,11 +1,11 @@
-"""Read-only Google Cloud Storage listing adapter."""
+"""Google Cloud Storage listing and guarded deletion adapter."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from google.api_core.exceptions import GoogleAPIError
+from google.api_core.exceptions import GoogleAPIError, NotFound, PreconditionFailed
 from google.auth.exceptions import DefaultCredentialsError
 from google.cloud import storage
 
@@ -23,6 +23,48 @@ class ListingParameters:
 
 class GCSListingError(RuntimeError):
     """Raised when bucket listing fails."""
+
+
+class GCSDeletionError(RuntimeError):
+    """Raised when guarded deletion cannot be initialized."""
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionResult:
+    blob_name: str
+    generation: str
+    outcome: str
+    error: str | None = None
+
+
+def delete_source_objects(
+    *,
+    bucket_name: str,
+    candidates: list[dict[str, object]],
+    project: str | None,
+) -> Iterator[DeletionResult]:
+    """Delete exact manifest objects with generation-match preconditions."""
+
+    try:
+        client = storage.Client(project=project)
+        bucket = client.bucket(bucket_name)
+    except (DefaultCredentialsError, GoogleAPIError) as exc:
+        message = f"Could not initialize deletion for gs://{bucket_name}: {exc}"
+        raise GCSDeletionError(message) from exc
+
+    for candidate in candidates:
+        blob_name = str(candidate["blob_name"])
+        generation = str(candidate["generation"])
+        try:
+            bucket.delete_blob(blob_name, if_generation_match=int(generation))
+        except NotFound:
+            yield DeletionResult(blob_name, generation, "already_missing")
+        except PreconditionFailed:
+            yield DeletionResult(blob_name, generation, "generation_mismatch")
+        except GoogleAPIError as exc:
+            yield DeletionResult(blob_name, generation, "failed", str(exc))
+        else:
+            yield DeletionResult(blob_name, generation, "deleted")
 
 
 def list_source_objects(
@@ -81,6 +123,8 @@ def _source_objects_from_blobs(blobs: Iterator[object]) -> Iterator[SourceObject
             name=blob.name,
             date_created=blob.time_created,
             date_last_modified=blob.updated,
+            generation=str(blob.generation) if blob.generation is not None else None,
+            size_bytes=blob.size,
         )
 
 

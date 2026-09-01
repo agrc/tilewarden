@@ -1,0 +1,261 @@
+import json
+
+import geopandas as gpd
+import pytest
+from shapely import Polygon
+
+from tilewarden.cleanup import (
+    CANDIDATE_EXTENT_LAYER,
+    CANDIDATES_LAYER,
+    KEEP_EXTENT_LAYER,
+    CleanupError,
+    apply_cleanup_manifest,
+    create_cleanup_plan,
+    load_cleanup_manifest,
+)
+from tilewarden.footprints import webmercator_tile_ring
+from tilewarden.gcs import DeletionResult
+from tilewarden.inventory import SourceObject, Tile, build_inventory
+from tilewarden.output import write_inventory_outputs
+
+
+def write_inventory(tmp_path, *, with_generations=True):
+    inventory = build_inventory(
+        [
+            SourceObject(
+                "Terrain/2/0/0",
+                None,
+                None,
+                "100" if with_generations else None,
+                10,
+            ),
+            SourceObject("Terrain/2/1/0", None, None, "101", 20),
+            SourceObject("Terrain/2/3/3", None, None, "102", 30),
+        ],
+        layout="auto",
+        level_filter=None,
+    )
+    output_files, _summary_path, _summary = write_inventory_outputs(
+        inventory,
+        output_dir=tmp_path / "inventory",
+        bucket="example-bucket",
+        prefix="Terrain/",
+        layout="auto",
+        matrix_set="webmercator",
+        levels_option="2",
+        processing_time_seconds=0.1,
+    )
+    return output_files[2]
+
+
+def write_keep_extent(tmp_path, tile):
+    polygon = Polygon(webmercator_tile_ring(tile))
+    frame = gpd.GeoDataFrame([{"geometry": polygon}], crs=3857).to_crs(4326)
+    path = tmp_path / "keep.geojson"
+    path.write_text(frame.to_json(drop_id=True), encoding="utf-8")
+    return path
+
+
+def write_keep_geopackage(tmp_path, tile, *, layers=("keep",)):
+    polygon = Polygon(webmercator_tile_ring(tile))
+    frame = gpd.GeoDataFrame([{"geometry": polygon}], crs=3857).to_crs(4326)
+    path = tmp_path / "keep.gpkg"
+    for index, layer in enumerate(layers):
+        frame.to_file(path, layer=layer, driver="GPKG", mode="w" if index == 0 else "a")
+    return path
+
+
+def test_cleanup_plan_accepts_inline_single_layer_geopackage(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_geopackage(tmp_path, Tile(2, 0, 0, "", None, None))
+
+    result = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=f"{extent_path}/keep",
+        output_dir=tmp_path / "cleanup",
+    )
+
+    assert result.candidate_count == 1
+
+
+def test_cleanup_plan_requires_layer_for_ambiguous_geopackage(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_geopackage(
+        tmp_path,
+        Tile(2, 0, 0, "", None, None),
+        layers=("first", "second"),
+    )
+
+    with pytest.raises(CleanupError, match="multiple layers"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=extent_path,
+            output_dir=tmp_path / "cleanup",
+        )
+
+
+def test_cleanup_plan_rejects_missing_geopackage_layer(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_geopackage(tmp_path, Tile(2, 0, 0, "", None, None))
+
+    with pytest.raises(CleanupError, match="does not exist"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=f"{extent_path}/missing",
+            output_dir=tmp_path / "cleanup",
+        )
+
+
+def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+
+    result = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+
+    assert result.total_count == 3
+    assert result.retained_count == 2
+    assert result.candidate_count == 1
+    assert result.total_size_bytes == 60
+    assert result.candidate_size_bytes == 30
+    assert set(gpd.list_layers(result.geopackage)["name"]) == {
+        CANDIDATES_LAYER,
+        CANDIDATE_EXTENT_LAYER,
+        KEEP_EXTENT_LAYER,
+    }
+    candidates = gpd.read_file(result.geopackage, layer=CANDIDATES_LAYER)
+    assert candidates["blob_name"].tolist() == ["Terrain/2/3/3"]
+    assert candidates["generation"].tolist() == ["102"]
+    manifest = load_cleanup_manifest(result.manifest)
+    assert manifest["plan_id"] == result.plan_id
+    assert manifest["summary"]["candidate_size_bytes"] == 30
+    assert manifest["candidates"][0] == {
+        "blob_name": "Terrain/2/3/3",
+        "generation": "102",
+        "size_bytes": 30,
+    }
+
+
+def test_cleanup_plan_keeps_tiles_that_only_touch_extent(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+
+    result = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+
+    candidates = gpd.read_file(result.geopackage, layer=CANDIDATES_LAYER)
+    assert "Terrain/2/1/0" not in candidates["blob_name"].tolist()
+
+
+def test_cleanup_plan_requires_generations(tmp_path):
+    inventory_path = write_inventory(tmp_path, with_generations=False)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+
+    with pytest.raises(CleanupError, match="without GCS generations"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=extent_path,
+            output_dir=tmp_path / "cleanup",
+        )
+
+
+def test_cleanup_plan_requires_explicit_delete_all_override(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 2, 2, "", None, None))
+
+    with pytest.raises(CleanupError, match="--allow-delete-all"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=extent_path,
+            output_dir=tmp_path / "cleanup",
+        )
+
+
+def test_cleanup_manifest_rejects_modified_candidates(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+    result = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    manifest["candidates"][0]["blob_name"] = "different/object"
+    result.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(CleanupError, match="fingerprint"):
+        load_cleanup_manifest(result.manifest)
+
+
+def test_apply_cleanup_manifest_audits_every_outcome(monkeypatch, tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+    plan = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+
+    def fake_delete_source_objects(*, bucket_name, candidates, project):
+        assert bucket_name == "example-bucket"
+        assert candidates == [{"blob_name": "Terrain/2/3/3", "generation": "102", "size_bytes": 30}]
+        assert project == "proj"
+        yield DeletionResult("Terrain/2/3/3", "102", "generation_mismatch")
+        yield DeletionResult("other", "200", "failed", "permission denied")
+
+    monkeypatch.setattr("tilewarden.cleanup.delete_source_objects", fake_delete_source_objects)
+    progress = []
+
+    result = apply_cleanup_manifest(
+        plan.manifest,
+        project="proj",
+        progress=lambda: progress.append("updated"),
+    )
+
+    records = [
+        json.loads(line) for line in result.audit_path.read_text(encoding="utf-8").splitlines()
+    ]
+    assert result.generation_mismatch_count == 1
+    assert result.failed_count == 1
+    assert result.deleted_count == 0
+    assert progress == ["updated", "updated"]
+    assert [record["outcome"] for record in records] == [
+        "generation_mismatch",
+        "failed",
+    ]
+    assert records[0]["plan_id"] == plan.plan_id
+
+
+def test_apply_cleanup_manifest_rejects_scope_changed_after_confirmation(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+    plan = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+
+    with pytest.raises(CleanupError, match="candidate count mismatch"):
+        apply_cleanup_manifest(
+            plan.manifest,
+            project=None,
+            expected_plan_id=plan.plan_id,
+            expected_bucket="example-bucket",
+            expected_candidate_count=2,
+        )

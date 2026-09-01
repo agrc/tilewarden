@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "tilewarden"
 version = "0.1.0"
-description = "Read-only GCP tile inventory CLI that writes per-level tile footprints."
+description = "Inventory GCS map tiles and safely plan or apply extent-based cleanup."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

@@ -161,6 +161,15 @@ select {
   text-align: center;
 }
 
+body[data-mode="cleanup"] .mode-badge {
+  color: #8f2d26;
+  background: #f9e3df;
+}
+
+body[data-mode="cleanup"] .eyebrow {
+  color: #8f2d26;
+}
+
 .status {
   min-width: 0;
   margin-left: auto;

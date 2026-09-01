@@ -102,6 +102,9 @@ def build_summary(
         "skipped_object_count": inventory.skipped_object_count,
         "excluded_by_level_count": inventory.excluded_by_level_count,
         "total_tile_count": inventory.total_tile_count,
+        "total_size_bytes": sum(
+            tile.size_bytes or 0 for tiles in inventory.tiles_by_level.values() for tile in tiles
+        ),
         "min_date_created": _isoformat(min(dates_created) if dates_created else None),
         "max_date_created": _isoformat(max(dates_created) if dates_created else None),
         "min_date_last_modified": _isoformat(
@@ -116,6 +119,7 @@ def build_summary(
             {
                 "level": stat.level,
                 "tile_count": stat.tile_count,
+                "size_bytes": stat.size_bytes,
                 "min_column": stat.min_column,
                 "max_column": stat.max_column,
                 "min_row": stat.min_row,

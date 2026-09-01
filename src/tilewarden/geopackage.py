@@ -93,6 +93,8 @@ def _write_level_layer(
                 "column": tile.column,
                 "row": tile.row,
                 "blob_name": tile.blob_name,
+                "generation": tile.generation,
+                "size_bytes": tile.size_bytes,
                 "date_created": _isoformat(tile.date_created),
                 "date_last_modified": _isoformat(tile.date_last_modified),
                 "wkid": WEBMERCATOR_WKID,

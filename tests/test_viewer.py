@@ -8,7 +8,8 @@ import pytest
 from shapely import Polygon
 
 from tilewarden import viewer
-from tilewarden.footprints import webmercator_tile_bounds
+from tilewarden.cleanup import create_cleanup_plan
+from tilewarden.footprints import webmercator_tile_bounds, webmercator_tile_ring
 from tilewarden.inventory import SourceObject, Tile, build_inventory
 from tilewarden.output import write_inventory_outputs
 from tilewarden.viewer import MAX_TILE_FEATURES, ViewerError, create_app, make_server
@@ -36,6 +37,42 @@ def viewer_app(tmp_path):
         processing_time_seconds=0.1,
     )
     return create_app(output_files[2])
+
+
+@pytest.fixture
+def cleanup_viewer_app(tmp_path):
+    inventory = build_inventory(
+        [
+            SourceObject("Terrain/2/0/0", None, None, "100", 10),
+            SourceObject("Terrain/2/1/0", None, None, "101", 20),
+            SourceObject("Terrain/2/3/3", None, None, "102", 30),
+        ],
+        layout="auto",
+        level_filter=None,
+    )
+    output_files, _summary_path, _summary = write_inventory_outputs(
+        inventory,
+        output_dir=tmp_path / "inventory",
+        bucket="example-bucket",
+        prefix="Terrain/",
+        layout="auto",
+        matrix_set="webmercator",
+        levels_option="2",
+        processing_time_seconds=0.1,
+    )
+    keep = gpd.GeoDataFrame(
+        [{"geometry": Polygon(webmercator_tile_ring(Tile(2, 0, 0, "", None, None)))}],
+        crs=3857,
+    ).to_crs(4326)
+    extent_path = tmp_path / "keep.geojson"
+    extent_path.write_text(keep.to_json(drop_id=True), encoding="utf-8")
+    plan = create_cleanup_plan(
+        output_files[2],
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+    return create_app(plan.geopackage)
 
 
 def response_json(response):
@@ -109,6 +146,14 @@ def test_create_app_rejects_non_geopackage(tmp_path):
         create_app(invalid_path)
 
 
+def test_create_app_does_not_treat_partial_cleanup_layers_as_review(monkeypatch, viewer_app):
+    monkeypatch.setattr(viewer, "_geopackage_layers", lambda _path: {viewer.CANDIDATES_LAYER})
+
+    application = create_app(viewer_app.source.path)
+
+    assert isinstance(application.source, viewer.InventoryGeoPackage)
+
+
 def test_legacy_inventory_uses_detail_layer_catalog_bounds(viewer_app):
     with sqlite3.connect(viewer_app.source.path) as connection:
         connection.execute("DELETE FROM gpkg_contents WHERE table_name = 'tile_extents'")
@@ -133,6 +178,9 @@ def test_static_assets_are_served_and_paths_cannot_escape(viewer_app):
     assert javascript[0] == 200
     assert javascript[1] == "text/javascript"
     assert b"state.metadata.summary.bucket" in javascript[2]
+    assert b"/api/cleanup/candidates" in javascript[2]
+    assert b"cleanupCandidateStyle" in javascript[2]
+    assert b'method: "POST"' not in javascript[2]
     assert escaped[0] == 404
 
 
@@ -166,3 +214,55 @@ def test_tiles_caps_large_responses(monkeypatch, viewer_app):
 
     assert payload["truncated"] is True
     assert len(payload["features"]) == MAX_TILE_FEATURES
+
+
+def test_cleanup_viewer_exposes_read_only_plan_metadata(cleanup_viewer_app):
+    payload = response_json(cleanup_viewer_app.dispatch("/api/metadata"))
+
+    assert payload["mode"] == "cleanup"
+    assert payload["summary"]["bucket"] == "example-bucket"
+    assert payload["summary"]["summary"]["candidate_count"] == 1
+    assert payload["levels"] == [
+        {
+            "level": 2,
+            "tile_count": 1,
+            "bounds": payload["levels"][0]["bounds"],
+            "has_extent": True,
+        }
+    ]
+
+
+def test_cleanup_viewer_serves_keep_extent_candidate_extent_and_tiles(cleanup_viewer_app):
+    keep = response_json(cleanup_viewer_app.dispatch("/api/cleanup/keep-extent"))
+    candidate_extent = response_json(cleanup_viewer_app.dispatch("/api/cleanup/candidate-extent"))
+    candidates = response_json(
+        cleanup_viewer_app.dispatch(
+            "/api/cleanup/candidates?bbox=-20037509,-20037509,20037509,20037509"
+        )
+    )
+
+    assert len(keep["features"]) == 1
+    assert len(candidate_extent["features"]) == 1
+    assert [feature["properties"]["blob_name"] for feature in candidates["features"]] == [
+        "Terrain/2/3/3"
+    ]
+    assert candidates["features"][0]["properties"]["generation"] == "102"
+
+
+def test_cleanup_viewer_has_no_mutating_routes(cleanup_viewer_app):
+    response = cleanup_viewer_app.dispatch("/api/cleanup/apply")
+
+    assert response[0] == 404
+
+
+def test_cleanup_viewer_translates_data_source_errors(monkeypatch, cleanup_viewer_app):
+    monkeypatch.setattr(
+        viewer.gpd,
+        "read_file",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("broken layer")),
+    )
+
+    response = cleanup_viewer_app.dispatch("/api/cleanup/candidate-extent")
+
+    assert response[0] == 400
+    assert response_json(response) == {"error": "broken layer"}

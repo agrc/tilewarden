@@ -8,11 +8,15 @@ def source_object(
     *,
     date_created=None,
     date_last_modified=None,
+    generation=None,
+    size_bytes=None,
 ):
     return SourceObject(
         name=name,
         date_created=date_created,
         date_last_modified=date_last_modified,
+        generation=generation,
+        size_bytes=size_bytes,
     )
 
 
@@ -21,7 +25,12 @@ def test_build_inventory_groups_tiles_and_stats():
     date_last_modified = datetime(2026, 1, 3, 3, 4, 5, tzinfo=UTC)
     inventory = build_inventory(
         [
-            source_object("Terrain/2/1/2", date_created=date_created),
+            source_object(
+                "Terrain/2/1/2",
+                date_created=date_created,
+                generation="123",
+                size_bytes=456,
+            ),
             source_object(
                 "Terrain/2/2/3",
                 date_created=datetime(2026, 1, 4, 3, 4, 5, tzinfo=UTC),
@@ -49,6 +58,8 @@ def test_build_inventory_groups_tiles_and_stats():
     assert stats[1].max_date_created == datetime(2026, 1, 4, 3, 4, 5, tzinfo=UTC)
     assert stats[1].min_date_last_modified == date_last_modified
     assert stats[1].max_date_last_modified == date_last_modified
+    assert stats[1].size_bytes == 456
+    assert inventory.tiles_by_level[2][0].generation == "123"
 
 
 def test_build_inventory_applies_level_filter_without_counting_as_skipped():

@@ -30,6 +30,7 @@ const state = {
   metadata: null,
   level: null,
   extent: null,
+  keep: null,
   details: null,
   selectedTile: null,
   requestId: 0,
@@ -59,6 +60,39 @@ const extentStyle = {
   opacity: 0.9,
 };
 
+const cleanupCandidateStyle = {
+  bubblingMouseEvents: false,
+  color: "#9f3028",
+  fillColor: "#d95b4f",
+  fillOpacity: 0.28,
+  opacity: 1,
+  weight: 1,
+};
+
+const cleanupExtentStyle = {
+  color: "#9f3028",
+  fillColor: "#d95b4f",
+  fillOpacity: 0.3,
+  opacity: 0.9,
+  weight: 2,
+};
+
+const keepExtentStyle = {
+  color: "#0d5c4c",
+  fillColor: "#35a37f",
+  fillOpacity: 0.14,
+  opacity: 1,
+  weight: 3,
+};
+
+function cleanupMode() {
+  return state.metadata?.mode === "cleanup";
+}
+
+function activeDetailStyle() {
+  return cleanupMode() ? cleanupCandidateStyle : detailStyle;
+}
+
 function setStatus(message, isError = false) {
   elements.status.textContent = message;
   elements.status.dataset.error = String(isError);
@@ -87,6 +121,7 @@ async function fetchJson(url) {
 async function loadMetadata() {
   try {
     state.metadata = await fetchJson("/api/metadata");
+    document.body.dataset.mode = state.metadata.mode;
     elements.bucketName.textContent = state.metadata.summary.bucket;
     elements.bucketName.title = state.metadata.summary.bucket;
     for (const level of state.metadata.levels) {
@@ -111,12 +146,35 @@ async function selectLevel(fit) {
   state.requestId += 1;
   clearSelection();
   clearLayer(state.extent);
+  clearLayer(state.keep);
   clearLayer(state.details);
   state.extent = null;
+  state.keep = null;
   state.details = null;
   closeDetails();
   const metadata = selectedLevelMetadata();
   setStatus(`${metadata.tile_count.toLocaleString()} tiles`);
+
+  if (cleanupMode()) {
+    try {
+      const [keepGeojson, candidateGeojson] = await Promise.all([
+        fetchJson("/api/cleanup/keep-extent"),
+        fetchJson("/api/cleanup/candidate-extent"),
+      ]);
+      state.keep = L.geoJSON(keepGeojson, { style: keepExtentStyle }).addTo(map);
+      state.extent = L.geoJSON(candidateGeojson, {
+        style: cleanupExtentStyle,
+      }).addTo(map);
+      if (fit) {
+        const bounds = state.keep.getBounds().extend(state.extent.getBounds());
+        if (bounds.isValid()) map.fitBounds(bounds, { padding: [30, 30] });
+      }
+    } catch (error) {
+      setStatus(error.message, true);
+    }
+    refreshLayers();
+    return;
+  }
 
   if (metadata.has_extent) {
     try {
@@ -140,9 +198,15 @@ async function selectLevel(fit) {
 }
 
 function renderLevelSummary() {
-  const summary = state.metadata.summary?.levels_summary?.find(
-    (item) => item.level === state.level,
-  );
+  const summary = cleanupMode()
+    ? {
+        ...state.metadata.summary.summary,
+        boundary_rule: state.metadata.summary.boundary_rule,
+        plan_id: state.metadata.summary.plan_id,
+      }
+    : state.metadata.summary?.levels_summary?.find(
+        (item) => item.level === state.level,
+      );
   const values = summary || selectedLevelMetadata();
   elements.levelSummaryTitle.textContent = `Level ${state.level}`;
   elements.levelSummaryList.replaceChildren();
@@ -174,7 +238,8 @@ function refreshLayers() {
     clearLayer(state.details);
     state.details = null;
     if (state.extent && !map.hasLayer(state.extent)) state.extent.addTo(map);
-    elements.mode.textContent = "Extent";
+    if (state.keep && !map.hasLayer(state.keep)) state.keep.addTo(map);
+    elements.mode.textContent = cleanupMode() ? "Review" : "Extent";
     setStatus(
       state.extent
         ? `${selectedLevelMetadata().tile_count.toLocaleString()} tiles`
@@ -195,24 +260,26 @@ async function loadVisibleTiles() {
   const bbox = [southwest.x, southwest.y, northeast.x, northeast.y].join(",");
   setStatus("Loading visible tiles");
   try {
-    const geojson = await fetchJson(
-      `/api/levels/${state.level}/tiles?bbox=${bbox}`,
-    );
+    const endpoint = cleanupMode()
+      ? `/api/cleanup/candidates?bbox=${bbox}`
+      : `/api/levels/${state.level}/tiles?bbox=${bbox}`;
+    const geojson = await fetchJson(endpoint);
     if (requestId !== state.requestId) return;
     if (geojson.truncated) {
       clearSelection();
       clearLayer(state.details);
       state.details = null;
       if (state.extent && !map.hasLayer(state.extent)) state.extent.addTo(map);
-      elements.mode.textContent = "Extent";
+      if (state.keep && !map.hasLayer(state.keep)) state.keep.addTo(map);
+      elements.mode.textContent = cleanupMode() ? "Review" : "Extent";
       setStatus("More than 5,000 tiles · zoom in", true);
       return;
     }
     clearSelection();
     clearLayer(state.details);
-    clearLayer(state.extent);
+    if (!cleanupMode()) clearLayer(state.extent);
     state.details = L.geoJSON(geojson, {
-      style: detailStyle,
+      style: activeDetailStyle(),
       onEachFeature(feature, layer) {
         layer.on("click", () => openDetails(feature.properties, layer));
       },
@@ -233,6 +300,8 @@ function openDetails(properties, layer) {
     ["Column", properties.column],
     ["Row", properties.row],
     ["Blob", properties.blob_name],
+    ["Generation", properties.generation || "Not available"],
+    ["Size bytes", properties.size_bytes ?? "Not available"],
     ["Created", properties.date_created || "Not available"],
     ["Modified", properties.date_last_modified || "Not available"],
     ["Bucket", properties.bucket],
@@ -278,7 +347,7 @@ function closeDetails() {
 
 function clearSelection() {
   if (!state.selectedTile) return;
-  state.selectedTile.setStyle(detailStyle);
+  state.selectedTile.setStyle(activeDetailStyle());
   state.selectedTile = null;
 }
 

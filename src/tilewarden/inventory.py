@@ -16,6 +16,8 @@ class SourceObject:
     name: str
     date_created: datetime | None
     date_last_modified: datetime | None
+    generation: str | None = None
+    size_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +28,8 @@ class Tile:
     blob_name: str
     date_created: datetime | None
     date_last_modified: datetime | None
+    generation: str | None = None
+    size_bytes: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +44,7 @@ class LevelStats:
     max_date_created: datetime | None
     min_date_last_modified: datetime | None
     max_date_last_modified: datetime | None
+    size_bytes: int
     output_file: Path | None = None
 
 
@@ -81,6 +86,7 @@ class Inventory:
                     max_date_last_modified=max(dates_last_modified)
                     if dates_last_modified
                     else None,
+                    size_bytes=sum(tile.size_bytes or 0 for tile in tiles),
                     output_file=(output_files or {}).get(level),
                 )
             )
@@ -126,6 +132,8 @@ def build_inventory(
             blob_name=parsed.blob_name,
             date_created=source_object.date_created,
             date_last_modified=source_object.date_last_modified,
+            generation=source_object.generation,
+            size_bytes=source_object.size_bytes,
         )
         grouped_tiles[tile.level].append(tile)
 
