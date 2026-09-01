@@ -175,11 +175,14 @@ def test_static_assets_are_served_and_paths_cannot_escape(viewer_app):
     assert index[1] == "text/html"
     assert b"TileWarden" in index[2]
     assert b'id="bucket-name"' in index[2]
+    assert b'id="source-badge"' in index[2]
     assert javascript[0] == 200
     assert javascript[1] == "text/javascript"
     assert b"state.metadata.summary.bucket" in javascript[2]
     assert b"/api/cleanup/candidates" in javascript[2]
     assert b"cleanupCandidateStyle" in javascript[2]
+    assert b'"Cleanup plan"' in javascript[2]
+    assert b'"Inventory"' in javascript[2]
     assert b'method: "POST"' not in javascript[2]
     assert escaped[0] == 404
 

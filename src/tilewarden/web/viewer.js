@@ -12,6 +12,7 @@ const elements = {
   bucketName: document.querySelector("#bucket-name"),
   level: document.querySelector("#level-select"),
   fit: document.querySelector("#fit-button"),
+  source: document.querySelector("#source-badge"),
   mode: document.querySelector("#mode-badge"),
   status: document.querySelector("#status"),
   levelSummaryTitle: document.querySelector("#level-summary-title"),
@@ -122,6 +123,8 @@ async function loadMetadata() {
   try {
     state.metadata = await fetchJson("/api/metadata");
     document.body.dataset.mode = state.metadata.mode;
+    elements.source.textContent =
+      state.metadata.mode === "cleanup" ? "Cleanup plan" : "Inventory";
     elements.bucketName.textContent = state.metadata.summary.bucket;
     elements.bucketName.title = state.metadata.summary.bucket;
     for (const level of state.metadata.levels) {

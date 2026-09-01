@@ -168,7 +168,7 @@ Create an inventory after upgrading so every tile includes its GCS generation, t
 ```bash
 tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
 	--level 18 \
-	--extent ./keep.geojson \
+	--extent ./keep.gpkg/keep_layer \
 	--output ./cleanup
 ```
 

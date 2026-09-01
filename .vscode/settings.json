@@ -32,6 +32,10 @@
     "/^conda activate tilewarden && python -m pytest tests/test_viewer\\.py$/": {
       "approve": true,
       "matchCommandLine": true
+    },
+    "/^conda activate tilewarden && ruff check \\.$/": {
+      "approve": true,
+      "matchCommandLine": true
     }
   }
 }

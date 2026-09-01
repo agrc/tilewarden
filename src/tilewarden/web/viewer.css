@@ -161,6 +161,24 @@ select {
   text-align: center;
 }
 
+.source-badge {
+  min-width: 78px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--muted);
+  background: var(--paper);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+body[data-mode="cleanup"] .source-badge {
+  border-color: #e8b5ae;
+  color: #8f2d26;
+  background: #fff7f5;
+}
+
 body[data-mode="cleanup"] .mode-badge {
   color: #8f2d26;
   background: #f9e3df;
