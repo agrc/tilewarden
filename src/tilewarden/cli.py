@@ -70,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
     inventory_parser = subparsers.add_parser(
         "inventory",
         help="Inventory a Google Cloud Storage bucket.",
+        usage=(
+            "%(prog)s [-h] bucket-name --output OUTPUT [--levels LEVELS] [--prefix PREFIX] "
+            "[--layout {auto,prefix/z/x/y,prefix/z/x/y.ext,prefix/z/y/x,z/x/y,z/x/y.ext,z/y/x}] "
+            "[--project PROJECT] [--matrix-set {webmercator}] "
+            "[--progress {auto,always,never}]"
+        ),
         description=(
             "Inventory a Google Cloud Storage bucket and write one GeoPackage "
             "with a separate layer per level."
@@ -116,6 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     viewer_parser = subparsers.add_parser(
         "viewer",
         help="View an inventory GeoPackage on a local map.",
+        usage="%(prog)s [-h] geopackage [--summary SUMMARY] [--port PORT] [--no-browser]",
         description="Serve an existing tilewarden GeoPackage on localhost.",
     )
     viewer_parser.add_argument(
@@ -148,6 +155,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan_parser = cleanup_subparsers.add_parser(
         "plan",
         help="Create read-only cleanup review artifacts.",
+        usage=(
+            "%(prog)s [-h] inventory --level LEVEL --extent EXTENT --output OUTPUT "
+            "[--allow-delete-all] [--overwrite]"
+        ),
         description=(
             "Compare one inventory level with a WGS84 keep extent and write "
             "a review GeoPackage plus an exact deletion manifest."
@@ -184,6 +195,10 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser = cleanup_subparsers.add_parser(
         "apply",
         help="Delete only the exact objects in a reviewed cleanup manifest.",
+        usage=(
+            "%(prog)s [-h] manifest [--project PROJECT] "
+            "[--progress {auto,always,never}] [--yes] [--confirm-bucket CONFIRM_BUCKET]"
+        ),
         description=(
             "Apply a reviewed cleanup manifest using GCS generation preconditions. "
             "Objects replaced since planning are not deleted."

@@ -493,6 +493,26 @@ def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
+@pytest.mark.parametrize(
+    ("help_args", "positional", "option"),
+    [
+        (["inventory", "--help"], "bucket-name", "--output"),
+        (["viewer", "--help"], "geopackage", "--summary"),
+        (["cleanup", "plan", "--help"], "inventory", "--level"),
+        (["cleanup", "apply", "--help"], "manifest", "--project"),
+    ],
+)
+def test_command_help_lists_positional_before_options(help_args, positional, option, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(help_args)
+
+    usage = capsys.readouterr().out.split("usage: ", 1)[1].split("\n\n", 1)[0]
+    normalized_usage = " ".join(usage.split())
+
+    assert exc_info.value.code == 0
+    assert normalized_usage.index(positional) < normalized_usage.index(option)
+
+
 def test_cleanup_plan_cli_reports_safety_error(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         cli,
