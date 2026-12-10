@@ -63,9 +63,9 @@ def cleanup_viewer_app(tmp_path):
     keep = gpd.GeoDataFrame(
         [{"geometry": Polygon(webmercator_tile_ring(Tile(2, 0, 0, "", None, None)))}],
         crs=3857,
-    ).to_crs(4326)
-    extent_path = tmp_path / "keep.geojson"
-    extent_path.write_text(keep.to_json(drop_id=True), encoding="utf-8")
+    )
+    extent_path = tmp_path / "keep.gpkg"
+    keep.to_file(extent_path, layer="keep", driver="GPKG")
     plan = create_cleanup_plan(
         output_files[2],
         level=2,

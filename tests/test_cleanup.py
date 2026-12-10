@@ -3,6 +3,7 @@ import json
 import geopandas as gpd
 import pytest
 from shapely import Polygon
+from shapely.geometry import shape
 
 from tilewarden.cleanup import (
     CANDIDATE_EXTENT_LAYER,
@@ -49,16 +50,12 @@ def write_inventory(tmp_path, *, with_generations=True):
 
 
 def write_keep_extent(tmp_path, tile):
-    polygon = Polygon(webmercator_tile_ring(tile))
-    frame = gpd.GeoDataFrame([{"geometry": polygon}], crs=3857).to_crs(4326)
-    path = tmp_path / "keep.geojson"
-    path.write_text(frame.to_json(drop_id=True), encoding="utf-8")
-    return path
+    return write_keep_geopackage(tmp_path, tile)
 
 
 def write_keep_geopackage(tmp_path, tile, *, layers=("keep",)):
     polygon = Polygon(webmercator_tile_ring(tile))
-    frame = gpd.GeoDataFrame([{"geometry": polygon}], crs=3857).to_crs(4326)
+    frame = gpd.GeoDataFrame([{"geometry": polygon}], crs=3857)
     path = tmp_path / "keep.gpkg"
     for index, layer in enumerate(layers):
         frame.to_file(path, layer=layer, driver="GPKG", mode="w" if index == 0 else "a")
@@ -135,12 +132,78 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
     assert candidates["generation"].tolist() == ["102"]
     manifest = load_cleanup_manifest(result.manifest)
     assert manifest["plan_id"] == result.plan_id
+    assert "schema_version" not in manifest
+    assert manifest["keep_extent_crs"] == "EPSG:3857"
+    keep = gpd.read_file(result.geopackage, layer=KEEP_EXTENT_LAYER)
+    assert keep.crs.to_epsg() == 3857
+    assert shape(manifest["keep_extent"]).equals_exact(
+        Polygon(webmercator_tile_ring(Tile(2, 0, 0, "", None, None))), 0
+    )
+    assert keep.geometry.iloc[0].equals_exact(shape(manifest["keep_extent"]), 0)
     assert manifest["summary"]["candidate_size_bytes"] == 30
     assert manifest["candidates"][0] == {
         "blob_name": "Terrain/2/3/3",
         "generation": "102",
         "size_bytes": 30,
     }
+
+
+@pytest.mark.parametrize("crs", [4326, None])
+def test_cleanup_plan_rejects_non_webmercator_or_missing_crs(tmp_path, crs):
+    inventory_path = write_inventory(tmp_path)
+    frame = gpd.GeoDataFrame(
+        [{"geometry": Polygon(webmercator_tile_ring(Tile(2, 0, 0, "", None, None)))}],
+        crs=crs,
+    )
+    extent_path = tmp_path / "wrong-crs.gpkg"
+    frame.to_file(extent_path, layer="keep", driver="GPKG")
+
+    with pytest.raises(CleanupError, match="EPSG:3857"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=extent_path,
+            output_dir=tmp_path / "cleanup",
+        )
+
+
+def test_cleanup_manifest_rejects_wrong_extent_crs(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+    result = create_cleanup_plan(
+        inventory_path,
+        level=2,
+        extent_path=extent_path,
+        output_dir=tmp_path / "cleanup",
+    )
+    manifest = json.loads(result.manifest.read_text(encoding="utf-8"))
+    manifest["keep_extent_crs"] = "EPSG:4326"
+    result.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(CleanupError, match="EPSG:3857"):
+        load_cleanup_manifest(result.manifest)
+
+
+def test_cleanup_plan_rejects_wgs84_geojson(tmp_path):
+    inventory_path = write_inventory(tmp_path)
+    extent_path = tmp_path / "keep.geojson"
+    extent_path.write_text(
+        json.dumps(
+            {
+                "type": "Polygon",
+                "coordinates": [[[-110, 39], [-109, 39], [-109, 40], [-110, 39]]],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(CleanupError, match="EPSG:3857"):
+        create_cleanup_plan(
+            inventory_path,
+            level=2,
+            extent_path=extent_path,
+            output_dir=tmp_path / "cleanup",
+        )
 
 
 def test_cleanup_plan_keeps_tiles_that_only_touch_extent(tmp_path):
@@ -173,7 +236,11 @@ def test_cleanup_plan_requires_generations(tmp_path):
 
 def test_cleanup_plan_requires_explicit_delete_all_override(tmp_path):
     inventory_path = write_inventory(tmp_path)
-    extent_path = write_keep_extent(tmp_path, Tile(2, 2, 2, "", None, None))
+    polygon = Polygon(webmercator_tile_ring(Tile(2, 2, 2, "", None, None))).buffer(-1000)
+    extent_path = tmp_path / "keep.gpkg"
+    gpd.GeoDataFrame([{"geometry": polygon}], crs=3857).to_file(
+        extent_path, layer="keep", driver="GPKG"
+    )
 
     with pytest.raises(CleanupError, match="--allow-delete-all"):
         create_cleanup_plan(

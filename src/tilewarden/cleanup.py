@@ -19,7 +19,6 @@ from shapely.geometry import mapping
 from tilewarden.gcs import GCSDeletionError, delete_source_objects
 from tilewarden.geopackage import _level_table_name
 
-CLEANUP_SCHEMA_VERSION = 1
 KEEP_EXTENT_LAYER = "cleanup_keep_extent"
 CANDIDATE_EXTENT_LAYER = "cleanup_candidate_extent"
 CANDIDATES_LAYER = "cleanup_candidates"
@@ -64,7 +63,7 @@ def create_cleanup_plan(
         raise CleanupError(f"Inventory GeoPackage does not exist: {inventory_path}")
 
     inventory = _load_inventory_level(inventory_path, level)
-    keep_wgs84, keep_webmercator = _load_keep_extent(extent_path)
+    keep_webmercator = _load_keep_extent(extent_path)
     candidates = inventory[inventory.geometry.disjoint(keep_webmercator)].copy()
     candidates = candidates.sort_values(["blob_name", "generation"]).reset_index(drop=True)
 
@@ -86,13 +85,13 @@ def create_cleanup_plan(
     total_size_bytes = _sum_sizes(inventory)
     candidate_size_bytes = _sum_sizes(candidates)
     core = {
-        "schema_version": CLEANUP_SCHEMA_VERSION,
         "bucket": bucket,
         "level": level,
         "matrix_set": matrix_set,
         "boundary_rule": "retain_intersecting_or_touching",
         "source_inventory": str(inventory_path),
-        "keep_extent": mapping(keep_wgs84),
+        "keep_extent": mapping(keep_webmercator),
+        "keep_extent_crs": "EPSG:3857",
         "summary": {
             "total_count": total_count,
             "retained_count": total_count - candidate_count,
@@ -170,7 +169,6 @@ def load_cleanup_manifest(path: Path) -> dict[str, object]:
         raise CleanupError("Cleanup manifest must contain a JSON object.")
 
     required = {
-        "schema_version",
         "plan_id",
         "bucket",
         "level",
@@ -184,8 +182,8 @@ def load_cleanup_manifest(path: Path) -> dict[str, object]:
     missing = sorted(required - manifest.keys())
     if missing:
         raise CleanupError(f"Cleanup manifest is missing: {', '.join(missing)}")
-    if manifest["schema_version"] != CLEANUP_SCHEMA_VERSION:
-        raise CleanupError(f"Unsupported cleanup schema version: {manifest['schema_version']}")
+    if manifest.get("keep_extent_crs") != "EPSG:3857":
+        raise CleanupError("Cleanup manifest keep extent must use EPSG:3857.")
     if not isinstance(manifest["candidates"], list) or not manifest["candidates"]:
         raise CleanupError("Cleanup manifest must contain at least one candidate.")
     candidate_keys: set[tuple[str, str]] = set()
@@ -302,9 +300,7 @@ def _load_inventory_level(path: Path, level: int) -> gpd.GeoDataFrame:
     return frame
 
 
-def _load_keep_extent(
-    source: Path | str,
-) -> tuple[Polygon | MultiPolygon, Polygon | MultiPolygon]:
+def _load_keep_extent(source: Path | str) -> Polygon | MultiPolygon:
     path, layer = _parse_extent_source(source)
     try:
         if layer is not None:
@@ -347,14 +343,12 @@ def _load_keep_extent(
         raise CleanupError("Keep extent must contain non-empty polygon geometry.")
     if not frame.geometry.geom_type.isin(("Polygon", "MultiPolygon")).all():
         raise CleanupError("Keep extent must contain only Polygon or MultiPolygon geometry.")
-    if frame.crs is not None and frame.crs.to_epsg() != 4326:
-        raise CleanupError("Keep extent must use WGS84 coordinates (EPSG:4326).")
-    frame = frame.set_crs(epsg=4326, allow_override=True)
-    keep_wgs84 = union_all(frame.geometry.array)
-    if not isinstance(keep_wgs84, (Polygon, MultiPolygon)) or not is_valid(keep_wgs84):
+    if frame.crs is None or frame.crs.to_epsg() != 3857:
+        raise CleanupError("Keep extent must have an EPSG:3857 coordinate reference system.")
+    keep_webmercator = union_all(frame.geometry.array)
+    if not isinstance(keep_webmercator, (Polygon, MultiPolygon)) or not is_valid(keep_webmercator):
         raise CleanupError("Keep extent geometry must be valid polygon geometry.")
-    keep_webmercator = gpd.GeoSeries([keep_wgs84], crs="EPSG:4326").to_crs(3857).iloc[0]
-    return keep_wgs84, keep_webmercator
+    return keep_webmercator
 
 
 def _parse_extent_source(source: Path | str) -> tuple[Path, str | None]:

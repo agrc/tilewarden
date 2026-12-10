@@ -160,7 +160,7 @@ def build_parser() -> argparse.ArgumentParser:
             "[--allow-delete-all] [--overwrite]"
         ),
         description=(
-            "Compare one inventory level with a WGS84 keep extent and write "
+            "Compare one inventory level with an EPSG:3857 keep extent and write "
             "a review GeoPackage plus an exact deletion manifest."
         ),
     )
@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--extent",
         type=str,
         required=True,
-        help="WGS84 Polygon or MultiPolygon extent, optionally as file.gpkg/layer.",
+        help="EPSG:3857 Polygon or MultiPolygon extent, optionally as file.gpkg/layer.",
     )
     plan_parser.add_argument(
         "--output",

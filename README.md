@@ -43,7 +43,7 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 ```bash
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
 tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
-tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.geojson|keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
+tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
 tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--yes --confirm-bucket <bucket>]
 ```
 
@@ -163,7 +163,7 @@ Each extent feature is a dissolved MultiPolygon in EPSG:3857 and has a spatial i
 
 ## Cleanup Workflow
 
-Create an inventory after upgrading so every tile includes its GCS generation, then supply a WGS84 GeoJSON or GeoPackage Polygon or MultiPolygon describing the area to keep:
+Create an inventory after upgrading so every tile includes its GCS generation, then supply a GeoPackage Polygon or MultiPolygon in Web Mercator (EPSG:3857) describing the area to keep. Reproject the extent before planning; assigning a CRS without transforming the coordinates is not sufficient.
 
 ```bash
 tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
@@ -183,7 +183,7 @@ tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
 	--output ./cleanup
 ```
 
-A GeoPackage with one vector layer uses that layer automatically. A GeoPackage with multiple vector layers must include the layer suffix. The selected layer must contain only Polygon or MultiPolygon features and use WGS84 coordinates (EPSG:4326); all of its features are dissolved into one keep extent.
+A GeoPackage with one vector layer uses that layer automatically. A GeoPackage with multiple vector layers must include the layer suffix. The selected layer must contain only Polygon or MultiPolygon features and declare EPSG:3857; all of its features are dissolved into one keep extent.
 
 Review the candidates on the local map:
 
