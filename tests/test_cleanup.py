@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 
 import geopandas as gpd
 import pytest
@@ -314,6 +315,50 @@ def test_apply_cleanup_manifest_audits_every_outcome(monkeypatch, tmp_path):
         "failed",
     ]
     assert records[0]["plan_id"] == plan.plan_id
+
+
+@pytest.mark.parametrize(
+    ("sync_every", "interrupt_after", "sync_counts"),
+    [(1, None, [1, 2, 3, 4, 5]), (2, None, [2, 4, 5]), (2, 3, [2, 3])],
+)
+def test_apply_syncs_audit_groups_including_partial_group(
+    monkeypatch, tmp_path, sync_every, interrupt_after, sync_counts
+):
+    candidates = [{"blob_name": f"tile/{i}", "generation": "100"} for i in range(5)]
+    monkeypatch.setattr(
+        "tilewarden.cleanup.load_cleanup_manifest",
+        lambda _: {"bucket": "tiles", "plan_id": "test", "candidates": candidates},
+    )
+    monkeypatch.setattr(
+        "tilewarden.cleanup.delete_source_objects",
+        lambda **_: (
+            DeletionResult(candidate["blob_name"], "100", "deleted") for candidate in candidates
+        ),
+    )
+    audit_path = tmp_path / "cleanup-audit.jsonl"
+    records_at_sync = []
+    monkeypatch.setattr(
+        "tilewarden.cleanup.os.fsync",
+        lambda _: records_at_sync.append(audit_path.read_text().count("\n")),
+    )
+    progress_count = 0
+
+    def update_progress():
+        nonlocal progress_count
+        progress_count += 1
+        if progress_count == interrupt_after:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt) if interrupt_after else nullcontext():
+        apply_cleanup_manifest(
+            tmp_path / "cleanup-manifest.json",
+            project=None,
+            audit_sync_every=sync_every,
+            progress=update_progress,
+        )
+
+    assert records_at_sync == sync_counts
+    assert progress_count == sync_counts[-1]
 
 
 def test_apply_cleanup_manifest_rejects_scope_changed_after_confirmation(tmp_path):

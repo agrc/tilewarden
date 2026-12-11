@@ -203,6 +203,7 @@ def build_parser() -> argparse.ArgumentParser:
         usage=(
             "%(prog)s [-h] manifest [--project PROJECT] "
             "[--progress {auto,always,never}] [--workers WORKERS] "
+            "[--audit-sync-every RECORDS] "
             "[--yes] [--confirm-bucket CONFIRM_BUCKET]"
         ),
         description=(
@@ -225,6 +226,13 @@ def build_parser() -> argparse.ArgumentParser:
         type=lambda value: _positive_int(value, maximum=MAX_DELETE_WORKERS),
         default=1,
         help=f"Concurrent deletion requests (1-{MAX_DELETE_WORKERS}). Defaults to 1.",
+    )
+    apply_parser.add_argument(
+        "--audit-sync-every",
+        type=_positive_int,
+        default=1,
+        metavar="RECORDS",
+        help="Flush and sync the audit log after this many results. Defaults to 1.",
     )
     apply_parser.add_argument(
         "--yes",
@@ -333,6 +341,7 @@ def run_cleanup_apply(
             expected_candidate_count=candidate_count,
             progress=_progress_update(progress_bar),
             workers=args.workers,
+            audit_sync_every=args.audit_sync_every,
         )
     except CleanupError as exc:
         print(f"Could not apply cleanup manifest: {exc}", file=stderr)

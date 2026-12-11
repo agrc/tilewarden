@@ -560,6 +560,7 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
         expected_candidate_count,
         progress,
         workers,
+        audit_sync_every,
     ):
         applied.append(
             (
@@ -569,6 +570,7 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
                 expected_bucket,
                 expected_candidate_count,
                 workers,
+                audit_sync_every,
             )
         )
         return SimpleNamespace(
@@ -599,20 +601,24 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
             "never",
             "--workers",
             "8",
+            "--audit-sync-every",
+            "100",
         ]
     )
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert applied == [(manifest_path, "proj", "abc123", "tiles", 1, 8)]
+    assert applied == [(manifest_path, "proj", "abc123", "tiles", 1, 8, 100)]
     assert "Deleted: 1" in captured.out
     assert "Generation mismatches: 0" in captured.out
 
 
-@pytest.mark.parametrize("workers", ["0", "33"])
-def test_cleanup_apply_cli_rejects_invalid_worker_count(workers, tmp_path):
+@pytest.mark.parametrize(
+    ("option", "value"), [("--workers", "0"), ("--workers", "33"), ("--audit-sync-every", "0")]
+)
+def test_cleanup_apply_cli_rejects_invalid_performance_options(option, value, tmp_path):
     with pytest.raises(SystemExit) as exc_info:
-        cli.main(["cleanup", "apply", str(tmp_path / "manifest.json"), "--workers", workers])
+        cli.main(["cleanup", "apply", str(tmp_path / "manifest.json"), option, value])
 
     assert exc_info.value.code == 2
 

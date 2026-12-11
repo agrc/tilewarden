@@ -11,6 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TextIO
 from uuid import uuid4
 
 import geopandas as gpd
@@ -229,7 +230,11 @@ def apply_cleanup_manifest(
     expected_candidate_count: int | None = None,
     progress: Callable[[], None] | None = None,
     workers: int = 1,
+    audit_sync_every: int = 1,
 ) -> CleanupApplyResult:
+    if audit_sync_every < 1:
+        raise CleanupError("Audit sync interval must be a positive number of records.")
+
     manifest = load_cleanup_manifest(path)
     bucket = str(manifest["bucket"])
     plan_id = str(manifest["plan_id"])
@@ -257,22 +262,29 @@ def apply_cleanup_manifest(
                 )
             ) as results,
         ):
-            for result in results:
-                record = {
-                    "attempted_at": datetime.now(UTC).isoformat(),
-                    "plan_id": plan_id,
-                    "bucket": bucket,
-                    "blob_name": result.blob_name,
-                    "generation": result.generation,
-                    "outcome": result.outcome,
-                    "error": result.error,
-                }
-                audit_file.write(f"{json.dumps(record, sort_keys=True)}\n")
-                audit_file.flush()
-                os.fsync(audit_file.fileno())
-                outcomes[result.outcome] += 1
-                if progress is not None:
-                    progress()
+            unsynced = 0
+            try:
+                for result in results:
+                    record = {
+                        "attempted_at": datetime.now(UTC).isoformat(),
+                        "plan_id": plan_id,
+                        "bucket": bucket,
+                        "blob_name": result.blob_name,
+                        "generation": result.generation,
+                        "outcome": result.outcome,
+                        "error": result.error,
+                    }
+                    audit_file.write(f"{json.dumps(record, sort_keys=True)}\n")
+                    unsynced += 1
+                    if unsynced == audit_sync_every:
+                        unsynced = 0
+                        _sync_audit(audit_file)
+                    outcomes[result.outcome] += 1
+                    if progress is not None:
+                        progress()
+            finally:
+                if unsynced:
+                    _sync_audit(audit_file)
     except GCSDeletionError as exc:
         raise CleanupError(str(exc)) from exc
     except OSError as exc:
@@ -285,6 +297,11 @@ def apply_cleanup_manifest(
         generation_mismatch_count=outcomes["generation_mismatch"],
         failed_count=outcomes["failed"],
     )
+
+
+def _sync_audit(audit_file: TextIO) -> None:
+    audit_file.flush()
+    os.fsync(audit_file.fileno())
 
 
 def _load_inventory_level(path: Path, level: int) -> gpd.GeoDataFrame:

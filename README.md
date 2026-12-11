@@ -44,7 +44,7 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
 tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
 tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
-tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--workers <n>] [--yes --confirm-bucket <bucket>]
+tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--workers <n>] [--audit-sync-every <n>] [--yes --confirm-bucket <bucket>]
 ```
 
 The inventory command writes one GeoPackage footprint file named `<bucket-name>-tile-footprints.gpkg`, plus a JSON summary file named `<bucket-name>-summary.json`. Each discovered or selected level is stored as a separate GeoPackage layer named like `tile_footprints_l05`. The GeoPackage also contains a `tile_extents` layer with one dissolved multipart coverage feature per level.
@@ -203,6 +203,8 @@ Interactive apply requires typing the bucket name and candidate count. Non-inter
 
 For large manifests, `--workers 8` overlaps up to eight deletion requests. The default is one worker; the maximum is 32. Results may appear in the audit log out of manifest order. On interruption, in-flight requests can still complete without being audited; wait for the command to exit before reapplying the same manifest.
 
-An audit JSONL file is flushed after every attempt and records deleted, already-missing, generation-mismatch, and failed outcomes. Generation mismatches and failures produce a nonzero exit code. Deletion has no guaranteed undo; recovery depends on bucket soft-delete, versioning, retention, and lifecycle configuration.
+The audit JSONL records deleted, already-missing, generation-mismatch, and failed outcomes. By default, each record is flushed and synced to disk. `--audit-sync-every 100` reduces disk syncs by grouping 100 records; the final partial group is synced on completion or normal interrupt handling. A crash or forced termination can lose records not yet synced, in addition to results not yet written.
+
+Generation mismatches and failures produce a nonzero exit code. Deletion has no guaranteed undo; recovery depends on bucket soft-delete, versioning, retention, and lifecycle configuration.
 
 The applying identity needs permission to delete objects, normally `storage.objects.delete`, in addition to any permissions used for inventory. Use a narrowly scoped identity and review the bucket's retention and soft-delete settings before applying a plan.
