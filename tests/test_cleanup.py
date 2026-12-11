@@ -285,11 +285,12 @@ def test_apply_cleanup_manifest_audits_every_outcome(monkeypatch, tmp_path):
         output_dir=tmp_path / "cleanup",
     )
 
-    def fake_delete_source_objects(*, bucket_name, candidates, project, workers):
+    def fake_delete_source_objects(*, bucket_name, candidates, project, workers, batch_size):
         assert bucket_name == "example-bucket"
         assert candidates == [{"blob_name": "Terrain/2/3/3", "generation": "102", "size_bytes": 30}]
         assert project == "proj"
         assert workers == 8
+        assert batch_size == 50
         yield DeletionResult("Terrain/2/3/3", "102", "generation_mismatch")
         yield DeletionResult("other", "200", "failed", "permission denied")
 
@@ -301,6 +302,7 @@ def test_apply_cleanup_manifest_audits_every_outcome(monkeypatch, tmp_path):
         project="proj",
         progress=lambda: progress.append("updated"),
         workers=8,
+        batch_size=50,
     )
 
     records = [

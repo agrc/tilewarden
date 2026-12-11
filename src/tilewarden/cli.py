@@ -19,6 +19,7 @@ from tilewarden.cleanup import (
     load_cleanup_manifest,
 )
 from tilewarden.gcs import (
+    MAX_DELETE_BATCH_SIZE,
     MAX_DELETE_WORKERS,
     GCSListingError,
     discover_listing_parameters,
@@ -203,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
         usage=(
             "%(prog)s [-h] manifest [--project PROJECT] "
             "[--progress {auto,always,never}] [--workers WORKERS] "
-            "[--audit-sync-every RECORDS] "
+            "[--audit-sync-every RECORDS] [--batch-size BATCH_SIZE] "
             "[--yes] [--confirm-bucket CONFIRM_BUCKET]"
         ),
         description=(
@@ -225,7 +226,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--workers",
         type=lambda value: _positive_int(value, maximum=MAX_DELETE_WORKERS),
         default=1,
-        help=f"Concurrent deletion requests (1-{MAX_DELETE_WORKERS}). Defaults to 1.",
+        help=f"Concurrent deletion requests or batches (1-{MAX_DELETE_WORKERS}). Defaults to 1.",
     )
     apply_parser.add_argument(
         "--audit-sync-every",
@@ -233,6 +234,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=1,
         metavar="RECORDS",
         help="Flush and sync the audit log after this many results. Defaults to 1.",
+    )
+    apply_parser.add_argument(
+        "--batch-size",
+        type=lambda value: _positive_int(value, maximum=MAX_DELETE_BATCH_SIZE),
+        default=1,
+        help=f"Group up to this many deletes per HTTP request (1-{MAX_DELETE_BATCH_SIZE}). "
+        "Defaults to 1 (no batching).",
     )
     apply_parser.add_argument(
         "--yes",
@@ -342,6 +350,7 @@ def run_cleanup_apply(
             progress=_progress_update(progress_bar),
             workers=args.workers,
             audit_sync_every=args.audit_sync_every,
+            batch_size=args.batch_size,
         )
     except CleanupError as exc:
         print(f"Could not apply cleanup manifest: {exc}", file=stderr)

@@ -231,6 +231,7 @@ def apply_cleanup_manifest(
     progress: Callable[[], None] | None = None,
     workers: int = 1,
     audit_sync_every: int = 1,
+    batch_size: int = 1,
 ) -> CleanupApplyResult:
     if audit_sync_every < 1:
         raise CleanupError("Audit sync interval must be a positive number of records.")
@@ -259,6 +260,7 @@ def apply_cleanup_manifest(
                     candidates=candidates,
                     project=project,
                     workers=workers,
+                    batch_size=batch_size,
                 )
             ) as results,
         ):

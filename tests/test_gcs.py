@@ -1,8 +1,13 @@
 from contextlib import closing
+from email.parser import Parser
+from http import HTTPStatus
 from threading import Barrier
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from google.api_core.exceptions import BadRequest, NotFound, PreconditionFailed
+from google.auth.credentials import AnonymousCredentials
+from requests import Request, Response
 
 from tilewarden import gcs
 
@@ -215,3 +220,128 @@ def test_parallel_deletion_only_starts_a_bounded_window_before_audit(monkeypatch
         assert first_result.outcome == "deleted"
 
     assert sorted(bucket.calls) == [("tile/0", 100), ("tile/1", 101)]
+
+
+class FakeDeletionTransport:
+    is_mtls = False
+
+    def __init__(self, *, statuses=None, outer_status=200, drop_last=False):
+        self.batches = []
+        self.deletes = []
+        self.statuses = statuses or {}
+        self.outer_status = outer_status
+        self.drop_last = drop_last
+
+    def request(self, method, url, *, headers, data, **_kwargs):
+        response = Response()
+        response.request = Request(method, url).prepare()
+        response.status_code = 204
+        response._content = b""
+        if method == "DELETE":
+            self.deletes.append(self.target(url))
+            return response
+
+        assert method == "POST"
+        assert urlsplit(url).path == "/batch/storage/v1"
+        content_type = headers["Content-Type"]
+        message = Parser().parsestr(f"Content-Type: {content_type}\n\n{data}")
+        targets = []
+        for part in message.get_payload():
+            verb, sub_url, _ = part.get_payload().splitlines()[0].split()
+            assert verb == "DELETE"
+            targets.append(self.target(sub_url))
+        self.batches.append(targets)
+
+        response.status_code = self.outer_status
+        if self.outer_status != 200:
+            return response
+
+        response.headers["Content-Type"] = "multipart/mixed; boundary=example"
+        parts = []
+        for name, _ in targets[:-1] if self.drop_last else targets:
+            status = HTTPStatus(self.statuses.get(name, 204))
+            parts.append(
+                f"--example\r\nContent-Type: application/http\r\n\r\n"
+                f"HTTP/1.1 {status.value} {status.phrase}\r\n\r\n\r\n"
+            )
+        response._content = ("".join(parts) + "--example--\r\n").encode()
+        return response
+
+    @staticmethod
+    def target(url):
+        parsed = urlsplit(url)
+        prefix = "/storage/v1/b/tiles/o/"
+        assert parsed.path.startswith(prefix)
+        name = unquote(parsed.path.removeprefix(prefix))
+        query = parse_qs(parsed.query)
+        assert "generation" not in query
+        (generation,) = query["ifGenerationMatch"]
+        return name, generation
+
+
+def use_test_transport(monkeypatch, transport):
+    client = gcs.storage.Client(project="test", credentials=AnonymousCredentials(), _http=transport)
+    monkeypatch.setattr(gcs.storage, "Client", lambda **_: client)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_batch_deletion_limits_requests_and_classifies_each_response(monkeypatch, workers):
+    targets = [(f"tile/{i} #?", str(i + 100)) for i in range(102)]
+    candidates = [{"blob_name": name, "generation": gen} for name, gen in targets]
+    transport = FakeDeletionTransport(
+        statuses={targets[i][0]: code for i, code in enumerate([404, 412, 403, 429])}
+    )
+    use_test_transport(monkeypatch, transport)
+
+    results = list(
+        gcs.delete_source_objects(
+            bucket_name="tiles",
+            candidates=candidates,
+            project=None,
+            workers=workers,
+            batch_size=100,
+        )
+    )
+
+    assert sorted(transport.batches, key=len, reverse=True) == [targets[:100], targets[100:]]
+    assert transport.deletes == [targets[3]]  # Only the throttled subrequest was retried.
+    by_name = {result.blob_name: result for result in results}
+    assert len(by_name) == len(results) == len(targets)
+    assert [by_name[name].generation for name, _ in targets] == [gen for _, gen in targets]
+    assert [by_name[name].outcome for name, _ in targets] == [
+        "already_missing",
+        "generation_mismatch",
+        "failed",
+        *["deleted"] * 99,
+    ]
+    assert "403" in by_name[targets[2][0]].error
+
+
+@pytest.mark.parametrize(
+    ("outer_status", "drop_last", "detail"),
+    [(404, False, "404"), (200, True, "Expected a response for every request")],
+)
+def test_batch_deletion_audits_unknown_outcomes_as_failures(
+    monkeypatch, outer_status, drop_last, detail
+):
+    transport = FakeDeletionTransport(outer_status=outer_status, drop_last=drop_last)
+    use_test_transport(monkeypatch, transport)
+    candidates = [
+        {"blob_name": "tile/0", "generation": "100"},
+        {"blob_name": "tile/1", "generation": "101"},
+    ]
+
+    results = list(
+        gcs.delete_source_objects(
+            bucket_name="tiles", candidates=candidates, project=None, batch_size=2
+        )
+    )
+
+    assert [(result.blob_name, result.outcome) for result in results] == [
+        ("tile/0", "failed"),
+        ("tile/1", "failed"),
+    ]
+    assert all(
+        "deletion outcome unknown" in result.error and detail in result.error for result in results
+    )
+    assert not transport.deletes

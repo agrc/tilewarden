@@ -5,17 +5,28 @@ from __future__ import annotations
 from collections.abc import Generator, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
-from itertools import islice
+from itertools import batched, islice
 
-from google.api_core.exceptions import GoogleAPIError, NotFound, PreconditionFailed
-from google.auth.exceptions import DefaultCredentialsError
+from google.api_core.exceptions import (
+    GoogleAPIError,
+    NotFound,
+    PreconditionFailed,
+    from_http_response,
+)
+from google.auth.exceptions import DefaultCredentialsError, GoogleAuthError
 from google.cloud import storage
+from google.cloud.storage.batch import Batch
+from google.cloud.storage.retry import DEFAULT_RETRY
+from requests import Response
+from requests.exceptions import RequestException
 
 from tilewarden.inventory import SourceObject
 from tilewarden.parsing import parse_blob_name, resolve_layout, resolve_prefix
 
 DISCOVERY_SAMPLE_SIZE = 50
 MAX_DELETE_WORKERS = 32
+MAX_DELETE_BATCH_SIZE = 100
+_RETRYABLE_BATCH_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,17 +51,30 @@ class DeletionResult:
     error: str | None = None
 
 
+class _DeletionBatch(Batch):
+    def finish(self, raise_exception: bool = True) -> list[Response]:
+        # Batch.__exit__ sends the request but discards the per-object responses.
+        # Retrying the envelope is safe because every delete is generation-guarded.
+        self.responses = DEFAULT_RETRY(super().finish)(raise_exception=raise_exception)
+        return self.responses
+
+
 def delete_source_objects(
     *,
     bucket_name: str,
     candidates: list[dict[str, object]],
     project: str | None,
     workers: int = 1,
+    batch_size: int = 1,
 ) -> Generator[DeletionResult]:
     """Delete exact manifest objects with generation-match preconditions."""
 
     if not 1 <= workers <= MAX_DELETE_WORKERS:
         raise GCSDeletionError(f"Deletion workers must be between 1 and {MAX_DELETE_WORKERS}.")
+    if not 1 <= batch_size <= MAX_DELETE_BATCH_SIZE:
+        raise GCSDeletionError(
+            f"Deletion batch size must be between 1 and {MAX_DELETE_BATCH_SIZE}."
+        )
 
     try:
         client = storage.Client(project=project)
@@ -59,41 +83,76 @@ def delete_source_objects(
         message = f"Could not initialize deletion for gs://{bucket_name}: {exc}"
         raise GCSDeletionError(message) from exc
 
+    def delete_group(group: tuple[tuple[str, str], ...]) -> list[DeletionResult]:
+        if len(group) == 1:
+            return [_delete_source_object(bucket, *group[0])]
+        return _delete_source_object_batch(client, bucket, group)
+
+    objects = (
+        (str(candidate["blob_name"]), str(candidate["generation"])) for candidate in candidates
+    )
+    remaining = batched(objects, batch_size, strict=False)
     if workers == 1:
-        for candidate in candidates:
-            yield _delete_source_object(bucket, candidate)
+        for group in remaining:
+            yield from delete_group(group)
         return
 
-    remaining = iter(candidates)
     executor = ThreadPoolExecutor(max_workers=workers)
     try:
-        pending = {
-            executor.submit(_delete_source_object, bucket, candidate)
-            for candidate in islice(remaining, workers)
-        }
+        pending = {executor.submit(delete_group, group) for group in islice(remaining, workers)}
         while pending:
             completed, pending = wait(pending, return_when=FIRST_COMPLETED)
             for future in completed:
-                # Refill only after the caller has recorded the result.
-                yield future.result()
-                if (candidate := next(remaining, None)) is not None:
-                    pending.add(executor.submit(_delete_source_object, bucket, candidate))
+                # Refill only after the caller has recorded the group's results.
+                yield from future.result()
+                if (group := next(remaining, None)) is not None:
+                    pending.add(executor.submit(delete_group, group))
     finally:
         executor.shutdown(cancel_futures=True)
 
 
-def _delete_source_object(bucket: storage.Bucket, candidate: dict[str, object]) -> DeletionResult:
-    blob_name = str(candidate["blob_name"])
-    generation = str(candidate["generation"])
+def _delete_source_object(
+    bucket: storage.Bucket, blob_name: str, generation: str
+) -> DeletionResult:
     try:
         bucket.delete_blob(blob_name, if_generation_match=int(generation))
-    except NotFound:
-        return DeletionResult(blob_name, generation, "already_missing")
-    except PreconditionFailed:
-        return DeletionResult(blob_name, generation, "generation_mismatch")
-    except GoogleAPIError as exc:
-        return DeletionResult(blob_name, generation, "failed", str(exc))
+    except (GoogleAPIError, GoogleAuthError, RequestException) as exc:
+        return _delete_failure(blob_name, generation, exc)
     return DeletionResult(blob_name, generation, "deleted")
+
+
+def _delete_source_object_batch(
+    client: storage.Client, bucket: storage.Bucket, group: tuple[tuple[str, str], ...]
+) -> list[DeletionResult]:
+    try:
+        with _DeletionBatch(client, raise_exception=False) as batch:
+            for blob_name, generation in group:
+                bucket.delete_blob(blob_name, if_generation_match=int(generation))
+    except (GoogleAPIError, GoogleAuthError, RequestException, ValueError) as exc:
+        error = f"Batch response unavailable; deletion outcome unknown: {exc}"
+        return [DeletionResult(name, generation, "failed", error) for name, generation in group]
+
+    results = []
+    for (blob_name, generation), response in zip(group, batch.responses, strict=True):
+        if 200 <= response.status_code < 300:
+            result = DeletionResult(blob_name, generation, "deleted")
+        elif response.status_code in _RETRYABLE_BATCH_STATUSES:
+            # The batch transport does not retry individual subrequests.
+            result = _delete_source_object(bucket, blob_name, generation)
+        else:
+            result = _delete_failure(blob_name, generation, from_http_response(response))
+        results.append(result)
+    return results
+
+
+def _delete_failure(
+    blob_name: str, generation: str, exc: GoogleAPIError | GoogleAuthError | RequestException
+) -> DeletionResult:
+    if isinstance(exc, NotFound):
+        return DeletionResult(blob_name, generation, "already_missing")
+    if isinstance(exc, PreconditionFailed):
+        return DeletionResult(blob_name, generation, "generation_mismatch")
+    return DeletionResult(blob_name, generation, "failed", str(exc))
 
 
 def list_source_objects(
