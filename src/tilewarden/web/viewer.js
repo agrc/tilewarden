@@ -35,6 +35,7 @@ const state = {
   retainedTiles: null,
   details: null,
   selectedTile: null,
+  selectedTileBaseStyle: null,
   requestId: 0,
   timer: null,
 };
@@ -307,14 +308,18 @@ async function loadVisibleTiles() {
       state.retainedTiles = L.geoJSON(retainedGeojson, {
         style: retainedTileStyle,
         onEachFeature(feature, layer) {
-          layer.on("click", () => openDetails(feature.properties, layer));
+          layer.on("click", () =>
+            openDetails(feature.properties, layer, retainedTileStyle),
+          );
         },
       }).addTo(map);
     }
     state.details = L.geoJSON(geojson, {
       style: activeDetailStyle(),
       onEachFeature(feature, layer) {
-        layer.on("click", () => openDetails(feature.properties, layer));
+        layer.on("click", () =>
+          openDetails(feature.properties, layer, activeDetailStyle()),
+        );
       },
     }).addTo(map);
     const visibleTileCount =
@@ -325,9 +330,10 @@ async function loadVisibleTiles() {
   }
 }
 
-function openDetails(properties, layer) {
+function openDetails(properties, layer, baseStyle) {
   clearSelection();
   state.selectedTile = layer;
+  state.selectedTileBaseStyle = baseStyle;
   layer.setStyle(selectedTileStyle);
   layer.bringToFront();
   const fields = [
@@ -382,8 +388,9 @@ function closeDetails() {
 
 function clearSelection() {
   if (!state.selectedTile) return;
-  state.selectedTile.setStyle(activeDetailStyle());
+  state.selectedTile.setStyle(state.selectedTileBaseStyle);
   state.selectedTile = null;
+  state.selectedTileBaseStyle = null;
 }
 
 elements.level.addEventListener("change", () => selectLevel(true));
