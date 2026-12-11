@@ -433,13 +433,38 @@ def test_viewer_cli_reports_startup_error(monkeypatch, tmp_path, capsys):
     assert "Could not start viewer: missing" in captured.err
 
 
-def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    ("mode", "terminal", "enabled"),
+    [("auto", False, False), ("auto", True, True), ("always", False, True), ("never", True, False)],
+)
+def test_cleanup_plan_cli_writes_review_summary(
+    monkeypatch, tmp_path, capsys, mode, terminal, enabled
+):
     inventory = tmp_path / "inventory.gpkg"
     extent = tmp_path / "keep.geojson"
     extent_source = f"{extent}/keep"
     output = tmp_path / "cleanup"
     review = output / "tiles-cleanup-l02-plan.gpkg"
     manifest = output / "tiles-cleanup-l02-manifest.json"
+    stages = []
+    closed = []
+
+    class FakeProgress:
+        def set_description(self, stage):
+            stages.append(stage)
+
+        def refresh(self):
+            pass
+
+        def close(self):
+            closed.append(True)
+
+    def fake_make_progress_bar(**kwargs):
+        assert kwargs["enabled"] is enabled
+        return FakeProgress() if enabled else None
+
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
+    monkeypatch.setattr(cli, "_make_progress_bar", fake_make_progress_bar)
 
     def fake_create_cleanup_plan(
         inventory_path,
@@ -449,6 +474,7 @@ def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
         output_dir,
         allow_delete_all,
         overwrite,
+        progress,
     ):
         assert inventory_path == inventory
         assert level == 2
@@ -456,6 +482,10 @@ def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
         assert output_dir == output
         assert allow_delete_all is True
         assert overwrite is True
+        if enabled:
+            progress("Dissolving candidate tiles")
+        else:
+            assert progress is None
         return SimpleNamespace(
             geopackage=review,
             manifest=manifest,
@@ -481,6 +511,8 @@ def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
             str(output),
             "--allow-delete-all",
             "--overwrite",
+            "--progress",
+            mode,
         ]
     )
 
@@ -491,6 +523,41 @@ def test_cleanup_plan_cli_writes_review_summary(monkeypatch, tmp_path, capsys):
     assert "Candidate size: 1.0 KiB" in captured.out
     assert f"tilewarden viewer {review}" in captured.out
     assert captured.err == ""
+    assert stages == (["Dissolving candidate tiles"] if enabled else [])
+    assert closed == ([True] if enabled else [])
+
+
+@pytest.mark.parametrize("error", [None, cli.CleanupError("unsafe plan"), KeyboardInterrupt()])
+def test_cleanup_plan_progress_refreshes_while_blocked_and_closes(monkeypatch, error):
+    from contextlib import nullcontext
+    from threading import Event
+    from threading import enumerate as enumerate_threads
+
+    refreshed = Event()
+    closed = []
+
+    class FakeProgress:
+        def set_description(self, stage):
+            pass
+
+        def refresh(self):
+            assert not closed
+            refreshed.set()
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(cli, "_make_progress_bar", lambda **_kwargs: FakeProgress())
+
+    with pytest.raises(type(error)) if error is not None else nullcontext():
+        with cli._cleanup_plan_progress(enabled=True, stderr=sys.stderr) as progress:
+            progress("Reading inventory")
+            assert refreshed.wait(5), "Elapsed timer did not refresh during a blocked stage"
+            if error is not None:
+                raise error
+
+    assert closed == [True]
+    assert not any(thread.name == "cleanup-plan-progress" for thread in enumerate_threads())
 
 
 @pytest.mark.parametrize(

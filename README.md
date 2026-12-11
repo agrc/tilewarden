@@ -44,7 +44,7 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 ```bash
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
 tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
-tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
+tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite] [--progress auto|always|never]
 tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--workers <n>] [--audit-sync-every <n>] [--batch-size <n>] [--yes --confirm-bucket <bucket>]
 ```
 
@@ -176,6 +176,8 @@ tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
 ```
 
 Any tile intersecting or touching the keep extent is retained. Only fully disjoint tiles become candidates. Planning is local and read-only; it writes a review GeoPackage with separate retained-tile reference and deletion-candidate layers, plus a JSON manifest containing exact candidate blob names and generations. It refuses a plan that selects every tile unless `--allow-delete-all` is supplied, and it does not replace existing artifacts unless `--overwrite` is supplied.
+
+In a terminal, planning shows the current stage and a live elapsed timer, including inventory reading, tile classification, layer writing, and candidate geometry dissolving. Large levels can spend significant time in a single stage; no percentage or ETA is shown because these operations do not expose incremental progress. The timer shows elapsed time, not proof that the underlying operation is advancing. Use `--progress always` to show this when stderr is redirected, or `--progress never` to disable it.
 
 For a GeoPackage, append the layer name to the file path with `/`, for example:
 

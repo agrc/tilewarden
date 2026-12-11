@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import sys
 import webbrowser
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import Event, Thread
 from time import perf_counter
 from typing import Protocol, TextIO
 
@@ -43,6 +45,10 @@ class _ProgressBar(Protocol):
     def update(self, n: float | None = 1) -> bool | None: ...
 
     def close(self) -> None: ...
+
+    def set_description(self, desc: str) -> None: ...
+
+    def refresh(self) -> None: ...
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -164,7 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Create read-only cleanup review artifacts.",
         usage=(
             "%(prog)s [-h] inventory --level LEVEL --extent EXTENT --output OUTPUT "
-            "[--allow-delete-all] [--overwrite]"
+            "[--allow-delete-all] [--overwrite] [--progress {auto,always,never}]"
         ),
         description=(
             "Compare one inventory level with an EPSG:3857 keep extent and write "
@@ -198,6 +204,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Replace existing cleanup plan artifacts.",
+    )
+    plan_parser.add_argument(
+        "--progress",
+        default="auto",
+        choices=("auto", "always", "never"),
+        help="Show the planning stage and elapsed time. Defaults to auto.",
     )
     apply_parser = cleanup_subparsers.add_parser(
         "apply",
@@ -263,14 +275,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run_cleanup_plan(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
     try:
-        result = create_cleanup_plan(
-            args.inventory,
-            level=args.level,
-            extent_path=args.extent,
-            output_dir=args.output,
-            allow_delete_all=args.allow_delete_all,
-            overwrite=args.overwrite,
-        )
+        with _cleanup_plan_progress(
+            enabled=_should_show_progress(args.progress, stderr), stderr=stderr
+        ) as progress:
+            result = create_cleanup_plan(
+                args.inventory,
+                level=args.level,
+                extent_path=args.extent,
+                output_dir=args.output,
+                allow_delete_all=args.allow_delete_all,
+                overwrite=args.overwrite,
+                progress=progress,
+            )
     except CleanupError as exc:
         print(f"Could not create cleanup plan: {exc}", file=stderr)
         return 2
@@ -591,6 +607,38 @@ def _progress_update(progress_bar: _ProgressBar | None) -> Callable[[], None] | 
         progress_bar.update()
 
     return update
+
+
+@contextmanager
+def _cleanup_plan_progress(
+    *, enabled: bool, stderr: TextIO
+) -> Generator[Callable[[str], None] | None]:
+    progress_bar = _make_progress_bar(
+        enabled=enabled,
+        stderr=stderr,
+        total=None,
+        desc="Planning cleanup",
+        unit="",
+        bar_format="{desc} [{elapsed}]",
+    )
+    if progress_bar is None:
+        yield None
+        return
+
+    stopped = Event()
+
+    def refresh() -> None:
+        while not stopped.wait(1):
+            progress_bar.refresh()
+
+    refresher = Thread(target=refresh, name="cleanup-plan-progress", daemon=True)
+    refresher.start()
+    try:
+        yield progress_bar.set_description
+    finally:
+        stopped.set()
+        refresher.join()
+        progress_bar.close()
 
 
 def print_summary(

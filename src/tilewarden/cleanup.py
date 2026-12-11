@@ -66,13 +66,20 @@ def create_cleanup_plan(
     output_dir: Path,
     allow_delete_all: bool = False,
     overwrite: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> CleanupPlanFiles:
     inventory_path = inventory_path.resolve()
     if not inventory_path.is_file():
         raise CleanupError(f"Inventory GeoPackage does not exist: {inventory_path}")
 
+    if progress is not None:
+        progress(f"Reading level {level} inventory")
     inventory = _load_inventory_level(inventory_path, level)
+    if progress is not None:
+        progress("Reading keep extent")
     keep_webmercator = _load_keep_extent(extent_path)
+    if progress is not None:
+        progress(f"Classifying {len(inventory):,} tiles")
     candidate_mask = inventory.geometry.disjoint(keep_webmercator)
     candidates = inventory[candidate_mask].copy()
     retained = inventory[~candidate_mask].copy()
@@ -94,6 +101,8 @@ def create_cleanup_plan(
     if matrix_set != "webmercator":
         raise CleanupError(f"Unsupported matrix set for cleanup: {matrix_set}")
 
+    if progress is not None:
+        progress(f"Building deletion manifest (candidates: {candidate_count:,})")
     total_size_bytes = _sum_sizes(inventory)
     candidate_size_bytes = _sum_sizes(candidates)
     core = {
@@ -149,7 +158,10 @@ def create_cleanup_plan(
             total_count=total_count,
             candidate_count=candidate_count,
             candidate_size_bytes=candidate_size_bytes,
+            progress=progress,
         )
+        if progress is not None:
+            progress("Writing deletion manifest")
         temporary_manifest.write_text(
             f"{json.dumps(manifest, indent=2, sort_keys=True)}\n",
             encoding="utf-8",
@@ -413,11 +425,16 @@ def _write_review_geopackage(
     total_count: int,
     candidate_count: int,
     candidate_size_bytes: int,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
+    if progress is not None:
+        progress(f"Writing candidate tiles ({len(candidates):,})")
     candidates = candidates.copy()
     candidates["plan_id"] = plan_id
     candidates.to_file(path, layer=CANDIDATES_LAYER, driver="GPKG", mode="w")
     if not retained.empty:
+        if progress is not None:
+            progress(f"Writing retained tiles ({len(retained):,})")
         retained = retained.copy()
         retained["plan_id"] = plan_id
         retained.to_file(path, layer=RETAINED_TILES_LAYER, driver="GPKG", mode="a")
@@ -431,9 +448,15 @@ def _write_review_geopackage(
         "candidate_size_bytes": candidate_size_bytes,
         "boundary_rule": "retain_intersecting_or_touching",
     }
+    if progress is not None:
+        progress("Writing keep extent")
     keep_frame = gpd.GeoDataFrame([{**common, "geom": keep_webmercator}], geometry="geom", crs=3857)
     keep_frame.to_file(path, layer=KEEP_EXTENT_LAYER, driver="GPKG", mode="a")
+    if progress is not None:
+        progress(f"Dissolving candidate tiles ({len(candidates):,})")
     candidate_extent = union_all(candidates.geometry.array)
+    if progress is not None:
+        progress("Writing candidate extent")
     extent_frame = gpd.GeoDataFrame(
         [{**common, "geom": candidate_extent}], geometry="geom", crs=3857
     )

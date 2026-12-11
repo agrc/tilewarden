@@ -111,14 +111,28 @@ def test_cleanup_plan_rejects_missing_geopackage_layer(tmp_path):
 def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path):
     inventory_path = write_inventory(tmp_path)
     extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
+    stages = []
 
     result = create_cleanup_plan(
         inventory_path,
         level=2,
         extent_path=extent_path,
         output_dir=tmp_path / "cleanup",
+        progress=stages.append,
     )
 
+    assert stages == [
+        "Reading level 2 inventory",
+        "Reading keep extent",
+        "Classifying 3 tiles",
+        "Building deletion manifest (candidates: 1)",
+        "Writing candidate tiles (1)",
+        "Writing retained tiles (2)",
+        "Writing keep extent",
+        "Dissolving candidate tiles (1)",
+        "Writing candidate extent",
+        "Writing deletion manifest",
+    ]
     assert result.total_count == 3
     assert result.retained_count == 2
     assert result.candidate_count == 1
