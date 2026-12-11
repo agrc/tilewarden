@@ -64,8 +64,8 @@ def delete_source_objects(
     bucket_name: str,
     candidates: list[dict[str, object]],
     project: str | None,
-    workers: int = 1,
-    batch_size: int = 1,
+    workers: int = MAX_DELETE_WORKERS,
+    batch_size: int = MAX_DELETE_BATCH_SIZE,
 ) -> Generator[DeletionResult]:
     """Delete exact manifest objects with generation-match preconditions."""
 

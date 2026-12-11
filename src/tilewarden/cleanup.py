@@ -18,9 +18,15 @@ import geopandas as gpd
 from shapely import MultiPolygon, Polygon, is_valid, union_all
 from shapely.geometry import mapping
 
-from tilewarden.gcs import GCSDeletionError, delete_source_objects
+from tilewarden.gcs import (
+    MAX_DELETE_BATCH_SIZE,
+    MAX_DELETE_WORKERS,
+    GCSDeletionError,
+    delete_source_objects,
+)
 from tilewarden.geopackage import _level_table_name
 
+DEFAULT_AUDIT_SYNC_EVERY = 500
 KEEP_EXTENT_LAYER = "cleanup_keep_extent"
 CANDIDATE_EXTENT_LAYER = "cleanup_candidate_extent"
 CANDIDATES_LAYER = "cleanup_candidates"
@@ -229,9 +235,9 @@ def apply_cleanup_manifest(
     expected_bucket: str | None = None,
     expected_candidate_count: int | None = None,
     progress: Callable[[], None] | None = None,
-    workers: int = 1,
-    audit_sync_every: int = 1,
-    batch_size: int = 1,
+    workers: int = MAX_DELETE_WORKERS,
+    audit_sync_every: int = DEFAULT_AUDIT_SYNC_EVERY,
+    batch_size: int = MAX_DELETE_BATCH_SIZE,
 ) -> CleanupApplyResult:
     if audit_sync_every < 1:
         raise CleanupError("Audit sync interval must be a positive number of records.")

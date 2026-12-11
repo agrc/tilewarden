@@ -617,6 +617,14 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
     assert "Generation mismatches: 0" in captured.out
 
 
+def test_cleanup_apply_cli_uses_performance_defaults():
+    args = cli.build_parser().parse_args(["cleanup", "apply", "manifest.json"])
+
+    assert args.workers == 32
+    assert args.audit_sync_every == 500
+    assert args.batch_size == 100
+
+
 @pytest.mark.parametrize(
     ("option", "value"),
     [("--workers", "0"), ("--workers", "33"), ("--audit-sync-every", "0"), ("--batch-size", "101")],

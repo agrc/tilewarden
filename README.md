@@ -204,11 +204,11 @@ tilewarden cleanup apply ./cleanup/tiles-cleanup-l18-manifest.json
 
 Interactive apply requires typing the bucket name and candidate count. Non-interactive use requires both `--yes` and an exact `--confirm-bucket <bucket>`. Every delete uses GCS `if_generation_match`: if an object was replaced after planning, its generation changes and the newer object is preserved. Objects created after inventory are not in the manifest and are untouched.
 
-For large manifests, `--batch-size 100` sends up to 100 generation-guarded deletes in one HTTP request. This reduces round trips, not the number of GCS operations. `--workers 4` lets up to four requests or batches run concurrently. Both options default to `1` (one worker, no batching); the worker limit is 32.
+By default, `--batch-size 100` sends up to 100 generation-guarded deletes in one HTTP request, and `--workers 32` allows up to 32 requests or batches to run concurrently. Batching reduces round trips, not the number of GCS operations. The worker limit is 32.
 
 Results may appear in the audit log out of manifest order. On interruption, in-flight requests can still complete without being audited (up to `workers × batch-size` candidates may be awaiting results or audit writes). Wait for the command to exit before reapplying the same manifest. A rerun still checks each candidate's generation but does not reconstruct missing audit records.
 
-The audit JSONL records deleted, already-missing, generation-mismatch, and failed outcomes. By default, each record is flushed and synced to disk. `--audit-sync-every 100` reduces disk syncs by grouping 100 records; the final partial group is synced on completion or normal interrupt handling. A crash or forced termination can lose records not yet synced, in addition to results not yet written.
+The audit JSONL records deleted, already-missing, generation-mismatch, and failed outcomes. By default, `--audit-sync-every 500` flushes and syncs after every 500 results; the final partial group is synced on completion or normal interrupt handling. A crash or forced termination can lose records not yet synced, in addition to results not yet written.
 
 Generation mismatches and failures produce a nonzero exit code. Deletion has no guaranteed undo; recovery depends on bucket soft-delete, versioning, retention, and lifecycle configuration.
 

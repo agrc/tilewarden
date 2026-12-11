@@ -182,6 +182,7 @@ def test_delete_source_objects_uses_exact_names_and_generation_preconditions(mon
             candidates=candidates,
             project="proj",
             workers=workers,
+            batch_size=1,
         )
     )
 
@@ -213,7 +214,7 @@ def test_parallel_deletion_only_starts_a_bounded_window_before_audit(monkeypatch
 
     with closing(
         gcs.delete_source_objects(
-            bucket_name="tiles", candidates=candidates, project=None, workers=2
+            bucket_name="tiles", candidates=candidates, project=None, workers=2, batch_size=1
         )
     ) as results:
         first_result = next(results)

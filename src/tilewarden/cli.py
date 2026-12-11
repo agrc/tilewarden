@@ -13,6 +13,7 @@ from typing import Protocol, TextIO
 import humanize
 
 from tilewarden.cleanup import (
+    DEFAULT_AUDIT_SYNC_EVERY,
     CleanupError,
     apply_cleanup_manifest,
     create_cleanup_plan,
@@ -225,22 +226,28 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser.add_argument(
         "--workers",
         type=lambda value: _positive_int(value, maximum=MAX_DELETE_WORKERS),
-        default=1,
-        help=f"Concurrent deletion requests or batches (1-{MAX_DELETE_WORKERS}). Defaults to 1.",
+        default=MAX_DELETE_WORKERS,
+        help=(
+            f"Concurrent deletion requests or batches (1-{MAX_DELETE_WORKERS}). "
+            f"Defaults to {MAX_DELETE_WORKERS}."
+        ),
     )
     apply_parser.add_argument(
         "--audit-sync-every",
         type=_positive_int,
-        default=1,
+        default=DEFAULT_AUDIT_SYNC_EVERY,
         metavar="RECORDS",
-        help="Flush and sync the audit log after this many results. Defaults to 1.",
+        help=(
+            "Flush and sync the audit log after this many results. "
+            f"Defaults to {DEFAULT_AUDIT_SYNC_EVERY}."
+        ),
     )
     apply_parser.add_argument(
         "--batch-size",
         type=lambda value: _positive_int(value, maximum=MAX_DELETE_BATCH_SIZE),
-        default=1,
+        default=MAX_DELETE_BATCH_SIZE,
         help=f"Group up to this many deletes per HTTP request (1-{MAX_DELETE_BATCH_SIZE}). "
-        "Defaults to 1 (no batching).",
+        f"Defaults to {MAX_DELETE_BATCH_SIZE}.",
     )
     apply_parser.add_argument(
         "--yes",
