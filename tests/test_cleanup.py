@@ -3,9 +3,10 @@ from contextlib import nullcontext
 
 import geopandas as gpd
 import pytest
-from shapely import Polygon
+from shapely import Polygon, box
 from shapely.geometry import shape
 
+from tilewarden import cleanup
 from tilewarden.cleanup import (
     CANDIDATE_EXTENT_LAYER,
     CANDIDATES_LAYER,
@@ -112,6 +113,7 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
     inventory_path = write_inventory(tmp_path)
     extent_path = write_keep_extent(tmp_path, Tile(2, 0, 0, "", None, None))
     stages = []
+    classified = []
 
     result = create_cleanup_plan(
         inventory_path,
@@ -119,12 +121,14 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
         extent_path=extent_path,
         output_dir=tmp_path / "cleanup",
         progress=stages.append,
+        classification_progress=lambda completed, total: classified.append((completed, total)),
     )
 
     assert stages == [
         "Reading level 2 inventory",
         "Reading keep extent",
         "Classifying 3 tiles",
+        "Selecting and sorting tiles",
         "Building deletion manifest (candidates: 1)",
         "Writing candidate tiles (1)",
         "Writing retained tiles (2)",
@@ -133,6 +137,7 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
         "Writing candidate extent",
         "Writing deletion manifest",
     ]
+    assert classified == [(0, 3), (3, 3)]
     assert result.total_count == 3
     assert result.retained_count == 2
     assert result.candidate_count == 1
@@ -167,6 +172,40 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
         "generation": "102",
         "size_bytes": 30,
     }
+
+
+@pytest.mark.parametrize("show_progress", [False, True])
+def test_classification_batches_preserve_boundaries_holes_and_row_order(monkeypatch, show_progress):
+    keep = Polygon(
+        [(0, 0), (10, 0), (10, 10), (0, 10)],
+        holes=[[(3, 3), (7, 3), (7, 7), (3, 7)]],
+    )
+    inventory = gpd.GeoDataFrame(
+        geometry=[
+            box(11, 0, 12, 1),
+            box(10, 0, 11, 1),
+            box(-1, -1, 1, 1),
+            box(1, 1, 2, 2),
+            box(4, 4, 5, 5),
+        ],
+        index=[8, 3, 15, 2, 21],
+        crs=3857,
+    )
+    monkeypatch.setattr(cleanup, "CLASSIFICATION_BATCH_SIZE", 2)
+    updates = []
+
+    mask = cleanup._classify_tiles(
+        inventory,
+        keep,
+        progress=(lambda completed, total: updates.append((completed, total)))
+        if show_progress
+        else None,
+    )
+
+    assert mask.tolist() == [True, False, False, False, True]
+    assert inventory[mask].index.tolist() == [8, 21]
+    assert inventory[~mask].index.tolist() == [3, 15, 2]
+    assert updates == ([(0, 5), (2, 5), (4, 5), (5, 5)] if show_progress else [])
 
 
 @pytest.mark.parametrize("crs", [4326, None])

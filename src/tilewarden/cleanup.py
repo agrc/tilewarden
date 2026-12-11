@@ -15,6 +15,8 @@ from typing import TextIO
 from uuid import uuid4
 
 import geopandas as gpd
+import numpy as np
+from numpy.typing import NDArray
 from shapely import MultiPolygon, Polygon, is_valid, union_all
 from shapely.geometry import mapping
 
@@ -27,6 +29,7 @@ from tilewarden.gcs import (
 from tilewarden.geopackage import _level_table_name
 
 DEFAULT_AUDIT_SYNC_EVERY = 500
+CLASSIFICATION_BATCH_SIZE = 1_000
 KEEP_EXTENT_LAYER = "cleanup_keep_extent"
 CANDIDATE_EXTENT_LAYER = "cleanup_candidate_extent"
 CANDIDATES_LAYER = "cleanup_candidates"
@@ -67,6 +70,7 @@ def create_cleanup_plan(
     allow_delete_all: bool = False,
     overwrite: bool = False,
     progress: Callable[[str], None] | None = None,
+    classification_progress: Callable[[int, int], None] | None = None,
 ) -> CleanupPlanFiles:
     inventory_path = inventory_path.resolve()
     if not inventory_path.is_file():
@@ -80,7 +84,9 @@ def create_cleanup_plan(
     keep_webmercator = _load_keep_extent(extent_path)
     if progress is not None:
         progress(f"Classifying {len(inventory):,} tiles")
-    candidate_mask = inventory.geometry.disjoint(keep_webmercator)
+    candidate_mask = _classify_tiles(inventory, keep_webmercator, progress=classification_progress)
+    if progress is not None:
+        progress("Selecting and sorting tiles")
     candidates = inventory[candidate_mask].copy()
     retained = inventory[~candidate_mask].copy()
     candidates = candidates.sort_values(["blob_name", "generation"]).reset_index(drop=True)
@@ -322,6 +328,24 @@ def apply_cleanup_manifest(
 def _sync_audit(audit_file: TextIO) -> None:
     audit_file.flush()
     os.fsync(audit_file.fileno())
+
+
+def _classify_tiles(
+    inventory: gpd.GeoDataFrame,
+    keep_extent: Polygon | MultiPolygon,
+    *,
+    progress: Callable[[int, int], None] | None = None,
+) -> NDArray[np.bool_]:
+    total = len(inventory)
+    candidate_mask = np.empty(total, dtype=np.bool_)
+    if progress is not None:
+        progress(0, total)
+    for start in range(0, total, CLASSIFICATION_BATCH_SIZE):
+        stop = min(start + CLASSIFICATION_BATCH_SIZE, total)
+        candidate_mask[start:stop] = inventory.geometry.iloc[start:stop].disjoint(keep_extent)
+        if progress is not None:
+            progress(stop, total)
+    return candidate_mask
 
 
 def _load_inventory_level(path: Path, level: int) -> gpd.GeoDataFrame:

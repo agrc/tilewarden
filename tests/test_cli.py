@@ -448,6 +448,8 @@ def test_cleanup_plan_cli_writes_review_summary(
     manifest = output / "tiles-cleanup-l02-manifest.json"
     stages = []
     closed = []
+    updates = []
+    totals = []
 
     class FakeProgress:
         def set_description(self, stage):
@@ -455,6 +457,13 @@ def test_cleanup_plan_cli_writes_review_summary(
 
         def refresh(self):
             pass
+
+        def reset(self, total=None):
+            self.total = total
+            totals.append(total)
+
+        def update(self, n=1):
+            updates.append(n)
 
         def close(self):
             closed.append(True)
@@ -475,6 +484,7 @@ def test_cleanup_plan_cli_writes_review_summary(
         allow_delete_all,
         overwrite,
         progress,
+        classification_progress,
     ):
         assert inventory_path == inventory
         assert level == 2
@@ -483,9 +493,14 @@ def test_cleanup_plan_cli_writes_review_summary(
         assert allow_delete_all is True
         assert overwrite is True
         if enabled:
-            progress("Dissolving candidate tiles")
+            progress("Classifying 4 tiles")
+            classification_progress(0, 4)
+            classification_progress(3, 4)
+            classification_progress(4, 4)
+            progress("Selecting and sorting tiles")
         else:
             assert progress is None
+            assert classification_progress is None
         return SimpleNamespace(
             geopackage=review,
             manifest=manifest,
@@ -523,7 +538,9 @@ def test_cleanup_plan_cli_writes_review_summary(
     assert "Candidate size: 1.0 KiB" in captured.out
     assert f"tilewarden viewer {review}" in captured.out
     assert captured.err == ""
-    assert stages == (["Dissolving candidate tiles"] if enabled else [])
+    assert stages == (["Classifying 4 tiles", "Selecting and sorting tiles"] if enabled else [])
+    assert updates == ([0, 3, 1] if enabled else [])
+    assert totals == ([None, 4, None] if enabled else [])
     assert closed == ([True] if enabled else [])
 
 
@@ -544,13 +561,16 @@ def test_cleanup_plan_progress_refreshes_while_blocked_and_closes(monkeypatch, e
             assert not closed
             refreshed.set()
 
+        def reset(self, total=None):
+            pass
+
         def close(self):
             closed.append(True)
 
     monkeypatch.setattr(cli, "_make_progress_bar", lambda **_kwargs: FakeProgress())
 
     with pytest.raises(type(error)) if error is not None else nullcontext():
-        with cli._cleanup_plan_progress(enabled=True, stderr=sys.stderr) as progress:
+        with cli._cleanup_plan_progress(enabled=True, stderr=sys.stderr) as (progress, _):
             progress("Reading inventory")
             assert refreshed.wait(5), "Elapsed timer did not refresh during a blocked stage"
             if error is not None:

@@ -42,6 +42,9 @@ MATRIX_SETS = ("webmercator",)
 
 
 class _ProgressBar(Protocol):
+    total: int | None
+    bar_format: str
+
     def update(self, n: float | None = 1) -> bool | None: ...
 
     def close(self) -> None: ...
@@ -49,6 +52,8 @@ class _ProgressBar(Protocol):
     def set_description(self, desc: str) -> None: ...
 
     def refresh(self) -> None: ...
+
+    def reset(self, total: int | None = None) -> None: ...
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,7 +214,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--progress",
         default="auto",
         choices=("auto", "always", "never"),
-        help="Show the planning stage and elapsed time. Defaults to auto.",
+        help="Show planning stages and tile classification progress with ETA. Defaults to auto.",
     )
     apply_parser = cleanup_subparsers.add_parser(
         "apply",
@@ -277,7 +282,7 @@ def run_cleanup_plan(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO
     try:
         with _cleanup_plan_progress(
             enabled=_should_show_progress(args.progress, stderr), stderr=stderr
-        ) as progress:
+        ) as (progress, classification_progress):
             result = create_cleanup_plan(
                 args.inventory,
                 level=args.level,
@@ -286,6 +291,7 @@ def run_cleanup_plan(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO
                 allow_delete_all=args.allow_delete_all,
                 overwrite=args.overwrite,
                 progress=progress,
+                classification_progress=classification_progress,
             )
     except CleanupError as exc:
         print(f"Could not create cleanup plan: {exc}", file=stderr)
@@ -612,20 +618,41 @@ def _progress_update(progress_bar: _ProgressBar | None) -> Callable[[], None] | 
 @contextmanager
 def _cleanup_plan_progress(
     *, enabled: bool, stderr: TextIO
-) -> Generator[Callable[[str], None] | None]:
+) -> Generator[tuple[Callable[[str], None] | None, Callable[[int, int], None] | None]]:
     progress_bar = _make_progress_bar(
         enabled=enabled,
         stderr=stderr,
         total=None,
         desc="Planning cleanup",
-        unit="",
+        unit=" tiles",
         bar_format="{desc} [{elapsed}]",
     )
     if progress_bar is None:
-        yield None
+        yield None, None
         return
 
     stopped = Event()
+    classified_count = 0
+
+    def stage(description: str) -> None:
+        progress_bar.bar_format = "{desc} [{elapsed}]"
+        progress_bar.total = None
+        progress_bar.reset()
+        progress_bar.set_description(description)
+
+    def classification(completed: int, total: int) -> None:
+        nonlocal classified_count
+        if completed == 0:
+            classified_count = 0
+            progress_bar.bar_format = (
+                "{desc} {percentage:3.0f}%|{bar}| "
+                "{n:,.0f}/{total:,.0f} tiles [{elapsed}<{remaining}, {rate_fmt}]"
+            )
+            progress_bar.reset(total=total)
+        progress_bar.update(completed - classified_count)
+        classified_count = completed
+        if completed == total:
+            progress_bar.refresh()
 
     def refresh() -> None:
         while not stopped.wait(1):
@@ -634,7 +661,7 @@ def _cleanup_plan_progress(
     refresher = Thread(target=refresh, name="cleanup-plan-progress", daemon=True)
     refresher.start()
     try:
-        yield progress_bar.set_description
+        yield stage, classification
     finally:
         stopped.set()
         refresher.join()

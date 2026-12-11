@@ -12,6 +12,7 @@ dependencies = [
   "geopandas>=1.0",
   "google-cloud-storage>=2.18",
   "humanize>=4.16",
+  "numpy>=1.26",
   "tqdm>=4.66",
 ]
 
