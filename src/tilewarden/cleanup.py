@@ -7,6 +7,7 @@ import json
 import os
 from collections import Counter
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -227,6 +228,7 @@ def apply_cleanup_manifest(
     expected_bucket: str | None = None,
     expected_candidate_count: int | None = None,
     progress: Callable[[], None] | None = None,
+    workers: int = 1,
 ) -> CleanupApplyResult:
     manifest = load_cleanup_manifest(path)
     bucket = str(manifest["bucket"])
@@ -244,12 +246,18 @@ def apply_cleanup_manifest(
     outcomes: Counter[str] = Counter()
 
     try:
-        with audit_path.open("a", encoding="utf-8") as audit_file:
-            for result in delete_source_objects(
-                bucket_name=bucket,
-                candidates=candidates,
-                project=project,
-            ):
+        with (
+            audit_path.open("a", encoding="utf-8") as audit_file,
+            closing(
+                delete_source_objects(
+                    bucket_name=bucket,
+                    candidates=candidates,
+                    project=project,
+                    workers=workers,
+                )
+            ) as results,
+        ):
+            for result in results:
                 record = {
                     "attempted_at": datetime.now(UTC).isoformat(),
                     "plan_id": plan_id,

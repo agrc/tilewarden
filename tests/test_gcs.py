@@ -1,3 +1,7 @@
+from contextlib import closing
+from threading import Barrier
+
+import pytest
 from google.api_core.exceptions import BadRequest, NotFound, PreconditionFailed
 
 from tilewarden import gcs
@@ -156,7 +160,8 @@ def test_list_source_objects_falls_back_to_broad_listing_without_resolved_prefix
     assert FakeClient.bucket_instance.calls == [(None, None)]
 
 
-def test_delete_source_objects_uses_exact_names_and_generation_preconditions(monkeypatch):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_delete_source_objects_uses_exact_names_and_generation_preconditions(monkeypatch, workers):
     FakeClient.bucket_instance = FakeBucket()
     monkeypatch.setattr(gcs.storage, "Client", FakeClient)
     candidates = [
@@ -171,18 +176,42 @@ def test_delete_source_objects_uses_exact_names_and_generation_preconditions(mon
             bucket_name="tiles",
             candidates=candidates,
             project="proj",
+            workers=workers,
         )
     )
 
-    assert [(result.blob_name, result.outcome) for result in results] == [
+    assert sorted((result.blob_name, result.outcome) for result in results) == [
         ("deleted", "deleted"),
+        ("failed", "failed"),
         ("missing", "already_missing"),
         ("replaced", "generation_mismatch"),
-        ("failed", "failed"),
     ]
-    assert FakeClient.bucket_instance.calls == [
+    assert sorted(FakeClient.bucket_instance.calls) == [
         ("deleted", 100),
+        ("failed", 103),
         ("missing", 101),
         ("replaced", 102),
-        ("failed", 103),
     ]
+
+
+def test_parallel_deletion_only_starts_a_bounded_window_before_audit(monkeypatch):
+    class ConcurrentBucket(FakeBucket):
+        def delete_blob(self, blob_name, *, if_generation_match):
+            super().delete_blob(blob_name, if_generation_match=if_generation_match)
+            first_requests.wait(timeout=5)
+
+    first_requests = Barrier(2)
+    bucket = ConcurrentBucket()
+    FakeClient.bucket_instance = bucket
+    monkeypatch.setattr(gcs.storage, "Client", FakeClient)
+    candidates = [{"blob_name": f"tile/{i}", "generation": str(i + 100)} for i in range(10)]
+
+    with closing(
+        gcs.delete_source_objects(
+            bucket_name="tiles", candidates=candidates, project=None, workers=2
+        )
+    ) as results:
+        first_result = next(results)
+        assert first_result.outcome == "deleted"
+
+    assert sorted(bucket.calls) == [("tile/0", 100), ("tile/1", 101)]

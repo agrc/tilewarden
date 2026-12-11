@@ -18,7 +18,12 @@ from tilewarden.cleanup import (
     create_cleanup_plan,
     load_cleanup_manifest,
 )
-from tilewarden.gcs import GCSListingError, discover_listing_parameters, list_source_objects
+from tilewarden.gcs import (
+    MAX_DELETE_WORKERS,
+    GCSListingError,
+    discover_listing_parameters,
+    list_source_objects,
+)
 from tilewarden.inventory import build_inventory
 from tilewarden.output import write_inventory_outputs
 from tilewarden.parsing import (
@@ -197,7 +202,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Delete only the exact objects in a reviewed cleanup manifest.",
         usage=(
             "%(prog)s [-h] manifest [--project PROJECT] "
-            "[--progress {auto,always,never}] [--yes] [--confirm-bucket CONFIRM_BUCKET]"
+            "[--progress {auto,always,never}] [--workers WORKERS] "
+            "[--yes] [--confirm-bucket CONFIRM_BUCKET]"
         ),
         description=(
             "Apply a reviewed cleanup manifest using GCS generation preconditions. "
@@ -213,6 +219,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         choices=("auto", "always", "never"),
         help="Show deletion progress. Defaults to auto.",
+    )
+    apply_parser.add_argument(
+        "--workers",
+        type=lambda value: _positive_int(value, maximum=MAX_DELETE_WORKERS),
+        default=1,
+        help=f"Concurrent deletion requests (1-{MAX_DELETE_WORKERS}). Defaults to 1.",
     )
     apply_parser.add_argument(
         "--yes",
@@ -320,6 +332,7 @@ def run_cleanup_apply(
             expected_bucket=bucket,
             expected_candidate_count=candidate_count,
             progress=_progress_update(progress_bar),
+            workers=args.workers,
         )
     except CleanupError as exc:
         print(f"Could not apply cleanup manifest: {exc}", file=stderr)
@@ -365,6 +378,15 @@ def _port_number(value: str) -> int:
     if not 1 <= port <= 65535:
         raise argparse.ArgumentTypeError("port must be between 1 and 65535")
     return port
+
+
+def _positive_int(value: str, *, maximum: int | None = None) -> int:
+    number = int(value)
+    if maximum is not None and not 1 <= number <= maximum:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {maximum}")
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
 
 
 def run_inventory(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:

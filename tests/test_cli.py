@@ -559,6 +559,7 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
         expected_bucket,
         expected_candidate_count,
         progress,
+        workers,
     ):
         applied.append(
             (
@@ -567,6 +568,7 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
                 expected_plan_id,
                 expected_bucket,
                 expected_candidate_count,
+                workers,
             )
         )
         return SimpleNamespace(
@@ -595,14 +597,24 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
             "proj",
             "--progress",
             "never",
+            "--workers",
+            "8",
         ]
     )
 
     captured = capsys.readouterr()
     assert exit_code == 0
-    assert applied == [(manifest_path, "proj", "abc123", "tiles", 1)]
+    assert applied == [(manifest_path, "proj", "abc123", "tiles", 1, 8)]
     assert "Deleted: 1" in captured.out
     assert "Generation mismatches: 0" in captured.out
+
+
+@pytest.mark.parametrize("workers", ["0", "33"])
+def test_cleanup_apply_cli_rejects_invalid_worker_count(workers, tmp_path):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["cleanup", "apply", str(tmp_path / "manifest.json"), "--workers", workers])
+
+    assert exc_info.value.code == 2
 
 
 def test_cleanup_apply_cli_refuses_noninteractive_input(monkeypatch, tmp_path, capsys):

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from itertools import islice
 
 from google.api_core.exceptions import GoogleAPIError, NotFound, PreconditionFailed
 from google.auth.exceptions import DefaultCredentialsError
@@ -13,6 +15,7 @@ from tilewarden.inventory import SourceObject
 from tilewarden.parsing import parse_blob_name, resolve_layout, resolve_prefix
 
 DISCOVERY_SAMPLE_SIZE = 50
+MAX_DELETE_WORKERS = 32
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,8 +45,12 @@ def delete_source_objects(
     bucket_name: str,
     candidates: list[dict[str, object]],
     project: str | None,
-) -> Iterator[DeletionResult]:
+    workers: int = 1,
+) -> Generator[DeletionResult]:
     """Delete exact manifest objects with generation-match preconditions."""
+
+    if not 1 <= workers <= MAX_DELETE_WORKERS:
+        raise GCSDeletionError(f"Deletion workers must be between 1 and {MAX_DELETE_WORKERS}.")
 
     try:
         client = storage.Client(project=project)
@@ -52,19 +59,41 @@ def delete_source_objects(
         message = f"Could not initialize deletion for gs://{bucket_name}: {exc}"
         raise GCSDeletionError(message) from exc
 
-    for candidate in candidates:
-        blob_name = str(candidate["blob_name"])
-        generation = str(candidate["generation"])
-        try:
-            bucket.delete_blob(blob_name, if_generation_match=int(generation))
-        except NotFound:
-            yield DeletionResult(blob_name, generation, "already_missing")
-        except PreconditionFailed:
-            yield DeletionResult(blob_name, generation, "generation_mismatch")
-        except GoogleAPIError as exc:
-            yield DeletionResult(blob_name, generation, "failed", str(exc))
-        else:
-            yield DeletionResult(blob_name, generation, "deleted")
+    if workers == 1:
+        for candidate in candidates:
+            yield _delete_source_object(bucket, candidate)
+        return
+
+    remaining = iter(candidates)
+    executor = ThreadPoolExecutor(max_workers=workers)
+    try:
+        pending = {
+            executor.submit(_delete_source_object, bucket, candidate)
+            for candidate in islice(remaining, workers)
+        }
+        while pending:
+            completed, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in completed:
+                # Refill only after the caller has recorded the result.
+                yield future.result()
+                if (candidate := next(remaining, None)) is not None:
+                    pending.add(executor.submit(_delete_source_object, bucket, candidate))
+    finally:
+        executor.shutdown(cancel_futures=True)
+
+
+def _delete_source_object(bucket: storage.Bucket, candidate: dict[str, object]) -> DeletionResult:
+    blob_name = str(candidate["blob_name"])
+    generation = str(candidate["generation"])
+    try:
+        bucket.delete_blob(blob_name, if_generation_match=int(generation))
+    except NotFound:
+        return DeletionResult(blob_name, generation, "already_missing")
+    except PreconditionFailed:
+        return DeletionResult(blob_name, generation, "generation_mismatch")
+    except GoogleAPIError as exc:
+        return DeletionResult(blob_name, generation, "failed", str(exc))
+    return DeletionResult(blob_name, generation, "deleted")
 
 
 def list_source_objects(

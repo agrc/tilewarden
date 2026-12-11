@@ -44,7 +44,7 @@ Running the local test suite does not contact Google Cloud; tests use fakes and 
 tilewarden inventory <bucket-name> --output <directory> [--levels <levels>] [--prefix <prefix>] [--layout <layout>] [--project <project>] [--matrix-set webmercator] [--progress auto|always|never]
 tilewarden viewer <geopackage> [--summary <summary-json>] [--port <port>] [--no-browser]
 tilewarden cleanup plan <inventory.gpkg> --level <level> --extent <keep.gpkg/layer> --output <directory> [--allow-delete-all] [--overwrite]
-tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--yes --confirm-bucket <bucket>]
+tilewarden cleanup apply <manifest.json> [--project <project>] [--progress auto|always|never] [--workers <n>] [--yes --confirm-bucket <bucket>]
 ```
 
 The inventory command writes one GeoPackage footprint file named `<bucket-name>-tile-footprints.gpkg`, plus a JSON summary file named `<bucket-name>-summary.json`. Each discovered or selected level is stored as a separate GeoPackage layer named like `tile_footprints_l05`. The GeoPackage also contains a `tile_extents` layer with one dissolved multipart coverage feature per level.
@@ -200,6 +200,8 @@ tilewarden cleanup apply ./cleanup/tiles-cleanup-l18-manifest.json
 ```
 
 Interactive apply requires typing the bucket name and candidate count. Non-interactive use requires both `--yes` and an exact `--confirm-bucket <bucket>`. Every delete uses GCS `if_generation_match`: if an object was replaced after planning, its generation changes and the newer object is preserved. Objects created after inventory are not in the manifest and are untouched.
+
+For large manifests, `--workers 8` overlaps up to eight deletion requests. The default is one worker; the maximum is 32. Results may appear in the audit log out of manifest order. On interruption, in-flight requests can still complete without being audited; wait for the command to exit before reapplying the same manifest.
 
 An audit JSONL file is flushed after every attempt and records deleted, already-missing, generation-mismatch, and failed outcomes. Generation mismatches and failures produce a nonzero exit code. Deletion has no guaranteed undo; recovery depends on bucket soft-delete, versioning, retention, and lifecycle configuration.
 
