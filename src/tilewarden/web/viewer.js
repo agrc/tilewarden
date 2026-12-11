@@ -229,7 +229,7 @@ function renderLevelSummary() {
 
   for (const [key, value] of Object.entries(values)) {
     const term = document.createElement("dt");
-    term.textContent = key.replaceAll("_", " ");
+    term.textContent = key.replace(/_bytes$/, "").replaceAll("_", " ");
     const detail = document.createElement("dd");
     detail.textContent = formatSummaryValue(key, value);
     elements.levelSummaryList.append(term, detail);
@@ -238,12 +238,25 @@ function renderLevelSummary() {
 
 function formatSummaryValue(key, value) {
   if (value === null || value === undefined) return "Not available";
+  if (key.endsWith("size_bytes") && typeof value === "number") return formatSize(value);
   if (typeof value === "number") return value.toLocaleString();
   if (key.includes("date")) {
     const date = new Date(value);
     if (!Number.isNaN(date.valueOf())) return date.toLocaleString();
   }
   return String(value);
+}
+
+function formatSize(bytes) {
+  const units = ["Bytes", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  let size = bytes;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  if (unit === 0) return `${size.toLocaleString()} ${size === 1 ? "Byte" : "Bytes"}`;
+  return `${size.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${units[unit]}`;
 }
 
 function refreshLayers() {
@@ -342,7 +355,7 @@ function openDetails(properties, layer, baseStyle) {
     ["Row", properties.row],
     ["Blob", properties.blob_name],
     ["Generation", properties.generation || "Not available"],
-    ["Size bytes", properties.size_bytes ?? "Not available"],
+    ["Size", formatSummaryValue("size_bytes", properties.size_bytes)],
     ["Created", properties.date_created || "Not available"],
     ["Modified", properties.date_last_modified || "Not available"],
     ["Bucket", properties.bucket],
