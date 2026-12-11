@@ -180,6 +180,7 @@ def test_static_assets_are_served_and_paths_cannot_escape(viewer_app):
     assert javascript[1] == "text/javascript"
     assert b"state.metadata.summary.bucket" in javascript[2]
     assert b"/api/cleanup/candidates" in javascript[2]
+    assert b"/api/cleanup/retained-tiles" in javascript[2]
     assert b"cleanupCandidateStyle" in javascript[2]
     assert b'"Cleanup plan"' in javascript[2]
     assert b'"Inventory"' in javascript[2]
@@ -225,6 +226,7 @@ def test_cleanup_viewer_exposes_read_only_plan_metadata(cleanup_viewer_app):
     assert payload["mode"] == "cleanup"
     assert payload["summary"]["bucket"] == "example-bucket"
     assert payload["summary"]["summary"]["candidate_count"] == 1
+    assert payload["has_retained_tiles"] is True
     assert payload["levels"] == [
         {
             "level": 2,
@@ -235,9 +237,32 @@ def test_cleanup_viewer_exposes_read_only_plan_metadata(cleanup_viewer_app):
     ]
 
 
-def test_cleanup_viewer_serves_keep_extent_candidate_extent_and_tiles(cleanup_viewer_app):
+def test_cleanup_viewer_supports_plans_without_retained_tile_layer(monkeypatch, cleanup_viewer_app):
+    layers = viewer._geopackage_layers(cleanup_viewer_app.source.path)
+    monkeypatch.setattr(
+        viewer,
+        "_geopackage_layers",
+        lambda _path: layers - {viewer.RETAINED_TILES_LAYER},
+    )
+
+    app = create_app(cleanup_viewer_app.source.path)
+    metadata = response_json(app.dispatch("/api/metadata"))
+
+    assert metadata["has_retained_tiles"] is False
+    assert (
+        app.dispatch("/api/cleanup/retained-tiles?bbox=-20037509,-20037509,20037509,20037509")[0]
+        == 400
+    )
+
+
+def test_cleanup_viewer_serves_keep_extent_retained_tiles_and_candidates(cleanup_viewer_app):
     keep = response_json(cleanup_viewer_app.dispatch("/api/cleanup/keep-extent"))
     candidate_extent = response_json(cleanup_viewer_app.dispatch("/api/cleanup/candidate-extent"))
+    retained = response_json(
+        cleanup_viewer_app.dispatch(
+            "/api/cleanup/retained-tiles?bbox=-20037509,-20037509,20037509,20037509"
+        )
+    )
     candidates = response_json(
         cleanup_viewer_app.dispatch(
             "/api/cleanup/candidates?bbox=-20037509,-20037509,20037509,20037509"
@@ -246,6 +271,10 @@ def test_cleanup_viewer_serves_keep_extent_candidate_extent_and_tiles(cleanup_vi
 
     assert len(keep["features"]) == 1
     assert len(candidate_extent["features"]) == 1
+    assert [feature["properties"]["blob_name"] for feature in retained["features"]] == [
+        "Terrain/2/0/0",
+        "Terrain/2/1/0",
+    ]
     assert [feature["properties"]["blob_name"] for feature in candidates["features"]] == [
         "Terrain/2/3/3"
     ]

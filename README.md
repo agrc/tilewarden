@@ -172,7 +172,7 @@ tilewarden cleanup plan ./inventory/tiles-tile-footprints.gpkg \
 	--output ./cleanup
 ```
 
-Any tile intersecting or touching the keep extent is retained. Only fully disjoint tiles become candidates. Planning is local and read-only; it writes a review GeoPackage and a JSON manifest containing exact blob names and generations. It refuses a plan that selects every tile unless `--allow-delete-all` is supplied, and it does not replace existing artifacts unless `--overwrite` is supplied.
+Any tile intersecting or touching the keep extent is retained. Only fully disjoint tiles become candidates. Planning is local and read-only; it writes a review GeoPackage with separate retained-tile reference and deletion-candidate layers, plus a JSON manifest containing exact candidate blob names and generations. It refuses a plan that selects every tile unless `--allow-delete-all` is supplied, and it does not replace existing artifacts unless `--overwrite` is supplied.
 
 For a GeoPackage, append the layer name to the file path with `/`, for example:
 
@@ -191,7 +191,7 @@ Review the candidates on the local map:
 tilewarden viewer ./cleanup/tiles-cleanup-l18-plan.gpkg
 ```
 
-The green geometry is the keep extent and red geometry marks deletion candidates. The viewer has no deletion endpoint or control.
+The green geometry is the keep extent, green tile features are the retained inventory references, and red geometry marks deletion candidates. The viewer has no deletion endpoint or control.
 
 After review, apply the exact manifest:
 

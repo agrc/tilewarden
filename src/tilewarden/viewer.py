@@ -17,6 +17,7 @@ from tilewarden.cleanup import (
     CANDIDATE_EXTENT_LAYER,
     CANDIDATES_LAYER,
     KEEP_EXTENT_LAYER,
+    RETAINED_TILES_LAYER,
     CleanupError,
     load_cleanup_manifest,
 )
@@ -190,6 +191,7 @@ class CleanupGeoPackage:
         layers = _geopackage_layers(self.path)
         if not CLEANUP_REVIEW_LAYERS <= layers:
             raise ViewerError("GeoPackage is missing cleanup review layers.")
+        self.has_retained_tiles = RETAINED_TILES_LAYER in layers
         suffix = "-plan.gpkg"
         if not self.path.name.endswith(suffix):
             raise ViewerError("Cleanup review GeoPackage name must end with -plan.gpkg.")
@@ -223,9 +225,17 @@ class CleanupGeoPackage:
         return _feature_collection(frame.to_crs(epsg=4326), truncated=False)
 
     def candidates(self, bbox: tuple[float, float, float, float]) -> dict[str, object]:
+        return self._tiles(CANDIDATES_LAYER, bbox)
+
+    def retained_tiles(self, bbox: tuple[float, float, float, float]) -> dict[str, object]:
+        if not self.has_retained_tiles:
+            raise ViewerError("Cleanup review GeoPackage has no retained tiles layer.")
+        return self._tiles(RETAINED_TILES_LAYER, bbox)
+
+    def _tiles(self, layer: str, bbox: tuple[float, float, float, float]) -> dict[str, object]:
         frame = gpd.read_file(
             self.path,
-            layer=CANDIDATES_LAYER,
+            layer=layer,
             bbox=bbox,
             rows=slice(0, MAX_TILE_FEATURES + 1),
         )
@@ -261,6 +271,9 @@ class ViewerApplication:
                     "mode": "cleanup" if cleanup_mode else "inventory",
                     "levels": self.source.level_metadata(),
                     "has_extents": True if cleanup_mode else self.source.has_extents,
+                    "has_retained_tiles": (
+                        self.source.has_retained_tiles if cleanup_mode else False
+                    ),
                     "summary": self.source.summary,
                 },
             )
@@ -275,6 +288,10 @@ class ViewerApplication:
                     query = parse_qs(parsed.query)
                     bbox = _parse_bbox(query.get("bbox", [None])[0])
                     return _json_response(200, self.source.candidates(bbox))
+                if path == "/api/cleanup/retained-tiles":
+                    query = parse_qs(parsed.query)
+                    bbox = _parse_bbox(query.get("bbox", [None])[0])
+                    return _json_response(200, self.source.retained_tiles(bbox))
             except ViewerError as exc:
                 return _json_response(400, {"error": str(exc)})
             except Exception as exc:

@@ -22,6 +22,7 @@ from tilewarden.geopackage import _level_table_name
 KEEP_EXTENT_LAYER = "cleanup_keep_extent"
 CANDIDATE_EXTENT_LAYER = "cleanup_candidate_extent"
 CANDIDATES_LAYER = "cleanup_candidates"
+RETAINED_TILES_LAYER = "cleanup_retained_tiles"
 
 
 class CleanupError(ValueError):
@@ -64,8 +65,11 @@ def create_cleanup_plan(
 
     inventory = _load_inventory_level(inventory_path, level)
     keep_webmercator = _load_keep_extent(extent_path)
-    candidates = inventory[inventory.geometry.disjoint(keep_webmercator)].copy()
+    candidate_mask = inventory.geometry.disjoint(keep_webmercator)
+    candidates = inventory[candidate_mask].copy()
+    retained = inventory[~candidate_mask].copy()
     candidates = candidates.sort_values(["blob_name", "generation"]).reset_index(drop=True)
+    retained = retained.sort_values(["blob_name", "generation"]).reset_index(drop=True)
 
     total_count = len(inventory)
     candidate_count = len(candidates)
@@ -129,6 +133,7 @@ def create_cleanup_plan(
         _write_review_geopackage(
             temporary_geopackage,
             candidates=candidates,
+            retained=retained,
             keep_webmercator=keep_webmercator,
             plan_id=plan_id,
             bucket=bucket,
@@ -367,6 +372,7 @@ def _write_review_geopackage(
     path: Path,
     *,
     candidates: gpd.GeoDataFrame,
+    retained: gpd.GeoDataFrame,
     keep_webmercator: Polygon | MultiPolygon,
     plan_id: str,
     bucket: str,
@@ -378,6 +384,10 @@ def _write_review_geopackage(
     candidates = candidates.copy()
     candidates["plan_id"] = plan_id
     candidates.to_file(path, layer=CANDIDATES_LAYER, driver="GPKG", mode="w")
+    if not retained.empty:
+        retained = retained.copy()
+        retained["plan_id"] = plan_id
+        retained.to_file(path, layer=RETAINED_TILES_LAYER, driver="GPKG", mode="a")
 
     common = {
         "plan_id": plan_id,

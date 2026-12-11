@@ -9,6 +9,7 @@ from tilewarden.cleanup import (
     CANDIDATE_EXTENT_LAYER,
     CANDIDATES_LAYER,
     KEEP_EXTENT_LAYER,
+    RETAINED_TILES_LAYER,
     CleanupError,
     apply_cleanup_manifest,
     create_cleanup_plan,
@@ -126,10 +127,15 @@ def test_create_cleanup_plan_writes_review_layers_and_guarded_manifest(tmp_path)
         CANDIDATES_LAYER,
         CANDIDATE_EXTENT_LAYER,
         KEEP_EXTENT_LAYER,
+        RETAINED_TILES_LAYER,
     }
     candidates = gpd.read_file(result.geopackage, layer=CANDIDATES_LAYER)
     assert candidates["blob_name"].tolist() == ["Terrain/2/3/3"]
     assert candidates["generation"].tolist() == ["102"]
+    retained = gpd.read_file(result.geopackage, layer=RETAINED_TILES_LAYER)
+    assert retained["blob_name"].tolist() == ["Terrain/2/0/0", "Terrain/2/1/0"]
+    assert retained["generation"].tolist() == ["100", "101"]
+    assert retained["plan_id"].tolist() == [result.plan_id, result.plan_id]
     manifest = load_cleanup_manifest(result.manifest)
     assert manifest["plan_id"] == result.plan_id
     assert "schema_version" not in manifest
