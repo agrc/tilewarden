@@ -178,8 +178,8 @@ def build_parser() -> argparse.ArgumentParser:
             "[--allow-delete-all] [--overwrite] [--progress {auto,always,never}]"
         ),
         description=(
-            "Compare one inventory level with an EPSG:3857 keep extent and write "
-            "a review GeoPackage plus an exact deletion manifest."
+            "Retain 16-by-16 Web Mercator supertiles that intersect or touch an EPSG:3857 "
+            "keep extent, and write a review GeoPackage plus an exact deletion manifest."
         ),
     )
     plan_parser.add_argument(

@@ -43,9 +43,9 @@ def viewer_app(tmp_path):
 def cleanup_viewer_app(tmp_path):
     inventory = build_inventory(
         [
-            SourceObject("Terrain/2/0/0", None, None, "100", 10),
-            SourceObject("Terrain/2/1/0", None, None, "101", 20),
-            SourceObject("Terrain/2/3/3", None, None, "102", 30),
+            SourceObject("Terrain/6/1/1", None, None, "100", 10),
+            SourceObject("Terrain/6/15/1", None, None, "101", 20),
+            SourceObject("Terrain/6/33/33", None, None, "102", 30),
         ],
         layout="auto",
         level_filter=None,
@@ -57,18 +57,18 @@ def cleanup_viewer_app(tmp_path):
         prefix="Terrain/",
         layout="auto",
         matrix_set="webmercator",
-        levels_option="2",
+        levels_option="6",
         processing_time_seconds=0.1,
     )
     keep = gpd.GeoDataFrame(
-        [{"geometry": Polygon(webmercator_tile_ring(Tile(2, 0, 0, "", None, None)))}],
+        [{"geometry": Polygon(webmercator_tile_ring(Tile(6, 1, 1, "", None, None)))}],
         crs=3857,
     )
     extent_path = tmp_path / "keep.gpkg"
     keep.to_file(extent_path, layer="keep", driver="GPKG")
     plan = create_cleanup_plan(
-        output_files[2],
-        level=2,
+        output_files[6],
+        level=6,
         extent_path=extent_path,
         output_dir=tmp_path / "cleanup",
     )
@@ -229,7 +229,7 @@ def test_cleanup_viewer_exposes_read_only_plan_metadata(cleanup_viewer_app):
     assert payload["has_retained_tiles"] is True
     assert payload["levels"] == [
         {
-            "level": 2,
+            "level": 6,
             "tile_count": 1,
             "bounds": payload["levels"][0]["bounds"],
             "has_extent": True,
@@ -272,11 +272,11 @@ def test_cleanup_viewer_serves_keep_extent_retained_tiles_and_candidates(cleanup
     assert len(keep["features"]) == 1
     assert len(candidate_extent["features"]) == 1
     assert [feature["properties"]["blob_name"] for feature in retained["features"]] == [
-        "Terrain/2/0/0",
-        "Terrain/2/1/0",
+        "Terrain/6/1/1",
+        "Terrain/6/15/1",
     ]
     assert [feature["properties"]["blob_name"] for feature in candidates["features"]] == [
-        "Terrain/2/3/3"
+        "Terrain/6/33/33"
     ]
     assert candidates["features"][0]["properties"]["generation"] == "102"
 

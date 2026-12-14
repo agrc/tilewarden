@@ -17,9 +17,14 @@ from uuid import uuid4
 import geopandas as gpd
 import numpy as np
 from numpy.typing import NDArray
-from shapely import MultiPolygon, Polygon, is_valid, union_all
+from shapely import MultiPolygon, Polygon, box, disjoint, is_valid, prepare, union_all
 from shapely.geometry import mapping
 
+from tilewarden.footprints import (
+    WEBMERCATOR_ORIGIN_X,
+    WEBMERCATOR_ORIGIN_Y,
+    WEBMERCATOR_WORLD_WIDTH,
+)
 from tilewarden.gcs import (
     MAX_DELETE_BATCH_SIZE,
     MAX_DELETE_WORKERS,
@@ -30,6 +35,10 @@ from tilewarden.geopackage import _level_table_name
 
 DEFAULT_AUDIT_SYNC_EVERY = 500
 CLASSIFICATION_BATCH_SIZE = 1_000
+SUPERTILE_SIZE = 16
+BOUNDARY_RULE = "retain_supertiles_intersecting_or_touching"
+# Covers the observed rounding differences between Esri's and XYZ's Web Mercator grids.
+KEEP_EXTENT_TOLERANCE_METERS = 0.02
 KEEP_EXTENT_LAYER = "cleanup_keep_extent"
 CANDIDATE_EXTENT_LAYER = "cleanup_candidate_extent"
 CANDIDATES_LAYER = "cleanup_candidates"
@@ -79,12 +88,18 @@ def create_cleanup_plan(
     if progress is not None:
         progress(f"Reading level {level} inventory")
     inventory = _load_inventory_level(inventory_path, level)
+    bucket = _single_text_value(inventory, "bucket")
+    matrix_set = _single_text_value(inventory, "matrix_set")
+    if matrix_set != "webmercator":
+        raise CleanupError(f"Unsupported matrix set for cleanup: {matrix_set}")
     if progress is not None:
         progress("Reading keep extent")
     keep_webmercator = _load_keep_extent(extent_path)
     if progress is not None:
         progress(f"Classifying {len(inventory):,} tiles")
-    candidate_mask = _classify_tiles(inventory, keep_webmercator, progress=classification_progress)
+    candidate_mask = _classify_tiles(
+        inventory, keep_webmercator, level=level, progress=classification_progress
+    )
     if progress is not None:
         progress("Selecting and sorting tiles")
     candidates = inventory[candidate_mask].copy()
@@ -95,17 +110,12 @@ def create_cleanup_plan(
     total_count = len(inventory)
     candidate_count = len(candidates)
     if candidate_count == 0:
-        raise CleanupError(f"No level {level} tiles are outside the keep extent.")
+        raise CleanupError(f"No level {level} tiles are outside the retained supertiles.")
     if candidate_count == total_count and not allow_delete_all:
         raise CleanupError(
-            "The keep extent does not intersect any selected tile; pass --allow-delete-all "
+            "The keep extent does not intersect any selected supertile; pass --allow-delete-all "
             "to create a plan containing every tile at this level."
         )
-
-    bucket = _single_text_value(inventory, "bucket")
-    matrix_set = _single_text_value(inventory, "matrix_set")
-    if matrix_set != "webmercator":
-        raise CleanupError(f"Unsupported matrix set for cleanup: {matrix_set}")
 
     if progress is not None:
         progress(f"Building deletion manifest (candidates: {candidate_count:,})")
@@ -115,7 +125,9 @@ def create_cleanup_plan(
         "bucket": bucket,
         "level": level,
         "matrix_set": matrix_set,
-        "boundary_rule": "retain_intersecting_or_touching",
+        "boundary_rule": BOUNDARY_RULE,
+        "supertile_size_tiles": SUPERTILE_SIZE,
+        "keep_extent_tolerance_meters": KEEP_EXTENT_TOLERANCE_METERS,
         "source_inventory": str(inventory_path),
         "keep_extent": mapping(keep_webmercator),
         "keep_extent_crs": "EPSG:3857",
@@ -215,6 +227,16 @@ def load_cleanup_manifest(path: Path) -> dict[str, object]:
         raise CleanupError(f"Cleanup manifest is missing: {', '.join(missing)}")
     if manifest.get("keep_extent_crs") != "EPSG:3857":
         raise CleanupError("Cleanup manifest keep extent must use EPSG:3857.")
+    if manifest["boundary_rule"] == BOUNDARY_RULE:
+        size = manifest.get("supertile_size_tiles")
+        tolerance = manifest.get("keep_extent_tolerance_meters")
+        if type(size) is not int or size != SUPERTILE_SIZE:
+            raise CleanupError(f"Cleanup manifest supertile size must be {SUPERTILE_SIZE} tiles.")
+        if type(tolerance) not in (int, float) or tolerance != KEEP_EXTENT_TOLERANCE_METERS:
+            raise CleanupError(
+                "Cleanup manifest keep extent tolerance must be "
+                f"{KEEP_EXTENT_TOLERANCE_METERS} meters."
+            )
     if not isinstance(manifest["candidates"], list) or not manifest["candidates"]:
         raise CleanupError("Cleanup manifest must contain at least one candidate.")
     candidate_keys: set[tuple[str, str]] = set()
@@ -334,15 +356,32 @@ def _classify_tiles(
     inventory: gpd.GeoDataFrame,
     keep_extent: Polygon | MultiPolygon,
     *,
+    level: int,
     progress: Callable[[int, int], None] | None = None,
 ) -> NDArray[np.bool_]:
     total = len(inventory)
     candidate_mask = np.empty(total, dtype=np.bool_)
+    matrix_size = 2**level
+    tile_span = WEBMERCATOR_WORLD_WIDTH / matrix_size
+    buffered_keep_extent = keep_extent.buffer(KEEP_EXTENT_TOLERANCE_METERS)
+    prepare(buffered_keep_extent)
     if progress is not None:
         progress(0, total)
     for start in range(0, total, CLASSIFICATION_BATCH_SIZE):
         stop = min(start + CLASSIFICATION_BATCH_SIZE, total)
-        candidate_mask[start:stop] = inventory.geometry.iloc[start:stop].disjoint(keep_extent)
+        columns = inventory["column"].iloc[start:stop].to_numpy()
+        rows = inventory["row"].iloc[start:stop].to_numpy()
+        start_columns = columns // SUPERTILE_SIZE * SUPERTILE_SIZE
+        start_rows = rows // SUPERTILE_SIZE * SUPERTILE_SIZE
+        end_columns = np.minimum(start_columns + SUPERTILE_SIZE, matrix_size)
+        end_rows = np.minimum(start_rows + SUPERTILE_SIZE, matrix_size)
+        supertiles = box(
+            WEBMERCATOR_ORIGIN_X + start_columns * tile_span,
+            WEBMERCATOR_ORIGIN_Y - end_rows * tile_span,
+            WEBMERCATOR_ORIGIN_X + end_columns * tile_span,
+            WEBMERCATOR_ORIGIN_Y - start_rows * tile_span,
+        )
+        candidate_mask[start:stop] = disjoint(buffered_keep_extent, supertiles)
         if progress is not None:
             progress(stop, total)
     return candidate_mask
@@ -357,7 +396,16 @@ def _load_inventory_level(path: Path, level: int) -> gpd.GeoDataFrame:
     if layer_name not in available_layers:
         raise CleanupError(f"Inventory has no level {level} layer ({layer_name}).")
     frame = gpd.read_file(path, layer=layer_name)
-    required_columns = {"bucket", "matrix_set", "blob_name", "generation", "size_bytes"}
+    required_columns = {
+        "bucket",
+        "matrix_set",
+        "blob_name",
+        "generation",
+        "size_bytes",
+        "level",
+        "column",
+        "row",
+    }
     missing = sorted(required_columns - set(frame.columns))
     if missing:
         raise CleanupError(
@@ -371,6 +419,18 @@ def _load_inventory_level(path: Path, level: int) -> gpd.GeoDataFrame:
         raise CleanupError(
             "Inventory contains tiles without GCS generations; regenerate it before cleanup."
         )
+    if level < 0 or not frame["level"].eq(level).all():
+        raise CleanupError("Inventory tiles must match the selected non-negative level.")
+    matrix_size = 2**level
+    for column in ("column", "row"):
+        values = frame[column]
+        if (
+            values.isna().any()
+            or values.dtype.kind not in "iu"
+            or (values < 0).any()
+            or (values >= matrix_size).any()
+        ):
+            raise CleanupError(f"Inventory contains invalid tile {column} coordinates.")
     return frame
 
 
@@ -470,7 +530,9 @@ def _write_review_geopackage(
         "total_count": total_count,
         "candidate_count": candidate_count,
         "candidate_size_bytes": candidate_size_bytes,
-        "boundary_rule": "retain_intersecting_or_touching",
+        "boundary_rule": BOUNDARY_RULE,
+        "supertile_size_tiles": SUPERTILE_SIZE,
+        "keep_extent_tolerance_meters": KEEP_EXTENT_TOLERANCE_METERS,
     }
     if progress is not None:
         progress("Writing keep extent")

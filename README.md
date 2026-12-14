@@ -38,6 +38,10 @@ tilewarden cleanup apply ./cleanup/my-bucket-cleanup-l05-manifest.json
 
 Planning is local and does not change the bucket. Applying a reviewed manifest deletes objects and cannot be reliably undone. Each deletion checks the object's generation so a newer replacement is preserved; review the plan and bucket retention settings before confirming.
 
+Cleanup retains all existing tiles in each 16-by-16 tile supertile that intersects or touches the keep area. It uses a conservative 2 cm tolerance for observed differences between Esri and XYZ grid coordinates. Supertiles align to the Web Mercator tile origin and are clipped to the world at low zoom levels.
+
+This matches the inspected Honeycomb cache with antialiasing disabled; other cache settings may produce different supertiles. Inventory output is unchanged. Existing manifests retain their original deletion candidates and must be replanned to use this rule.
+
 For command options and additional examples, run `tilewarden --help` or `tilewarden <command> --help`.
 
 ## Development
