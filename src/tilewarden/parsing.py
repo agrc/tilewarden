@@ -68,7 +68,7 @@ def parse_blob_name(blob_name: str, layout: str = "auto") -> ParsedTile | None:
         supported = ", ".join(sorted(SUPPORTED_LAYOUTS))
         raise LayoutParseError(f"Unsupported layout {layout!r}. Expected one of: {supported}.")
 
-    parts = [part for part in PurePosixPath(blob_name).parts if part not in {"/", ""}]
+    parts = _blob_path_parts(blob_name)
     if layout == "auto":
         return _parse_xyz_parts(blob_name, parts[-3:], final_component_has_extension=True)
 
@@ -98,7 +98,7 @@ def resolve_layout(blob_name: str, layout: str = "auto") -> str | None:
     if layout != "auto":
         return layout
 
-    parts = [part for part in PurePosixPath(blob_name).parts if part not in {"/", ""}]
+    parts = _blob_path_parts(blob_name)
     if len(parts) < 3:
         return None
 
@@ -125,10 +125,17 @@ def resolve_prefix(blob_name: str, layout: str = "auto") -> str | None:
     if not resolved_layout.startswith("prefix/"):
         return ""
 
-    parts = [part for part in PurePosixPath(blob_name).parts if part not in {"/", ""}]
+    parts = _blob_path_parts(blob_name)
     if len(parts) < 4:
         return None
     return f"{parts[0]}/"
+
+
+def _blob_path_parts(blob_name: str) -> list[str]:
+    parts = blob_name.split("/")
+    if "" in parts or "." in parts:
+        return [part for part in PurePosixPath(blob_name).parts if part not in {"/", ""}]
+    return parts
 
 
 def _parse_xyz_parts(

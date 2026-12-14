@@ -21,6 +21,8 @@ Create an inventory:
 tilewarden inventory my-bucket --output ./inventory
 ```
 
+Inventory requests only the metadata it needs and fetches the next page while processing the current one. Use `--levels` to limit the listing to selected levels when the tile layout and prefix are known or can be inferred.
+
 Open the inventory in the local map:
 
 ```bash

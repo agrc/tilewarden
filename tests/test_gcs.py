@@ -1,7 +1,8 @@
 from contextlib import closing
 from email.parser import Parser
 from http import HTTPStatus
-from threading import Barrier
+from threading import Barrier, Event
+from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -48,9 +49,12 @@ class FakeBucket:
             ],
         }
 
-    def list_blobs(self, prefix=None, max_results=None):
-        self.calls.append((prefix, max_results))
-        return list(self.responses.get(prefix, []))
+    def list_blobs(self, prefix=None, max_results=None, fields=None):
+        self.calls.append((prefix, max_results, fields))
+        blobs = self.responses.get(prefix, [])
+        if max_results is not None:
+            return iter(blobs[:max_results])
+        return SimpleNamespace(pages=iter([blobs]))
 
     def delete_blob(self, blob_name, *, if_generation_match):
         self.calls.append((blob_name, if_generation_match))
@@ -103,7 +107,9 @@ def test_list_source_objects_uses_storage_client_bucket_and_prefix(monkeypatch):
     assert source_objects[0].generation == "123"
     assert source_objects[0].size_bytes == 456
     assert FakeClient.created_with_project == "proj"
-    assert FakeClient.bucket_instance.calls == [("Terrain/", None)]
+    assert FakeClient.bucket_instance.calls == [
+        ("Terrain/", None, "items(name,timeCreated,updated,generation,size),nextPageToken")
+    ]
 
 
 def test_discover_listing_parameters_uses_bounded_sample(monkeypatch):
@@ -119,7 +125,7 @@ def test_discover_listing_parameters_uses_bounded_sample(monkeypatch):
     )
 
     assert discovered == gcs.ListingParameters(layout="prefix/z/x/y", prefix="Terrain/")
-    assert FakeClient.bucket_instance.calls == [(None, 2)]
+    assert FakeClient.bucket_instance.calls == [(None, 2, "items(name),nextPageToken")]
 
 
 def test_list_source_objects_batches_by_level_for_resolved_layout(monkeypatch):
@@ -140,7 +146,10 @@ def test_list_source_objects_batches_by_level_for_resolved_layout(monkeypatch):
         "Terrain/1/0/0",
         "Terrain/3/0/0",
     ]
-    assert FakeClient.bucket_instance.calls == [("Terrain/1/", None), ("Terrain/3/", None)]
+    assert [prefix for prefix, _, _ in FakeClient.bucket_instance.calls] == [
+        "Terrain/1/",
+        "Terrain/3/",
+    ]
 
 
 def test_list_source_objects_falls_back_to_broad_listing_without_resolved_prefix(monkeypatch):
@@ -162,7 +171,38 @@ def test_list_source_objects_falls_back_to_broad_listing_without_resolved_prefix
         "Terrain/1/0/0",
         "Terrain/1/0/1",
     ]
-    assert FakeClient.bucket_instance.calls == [(None, None)]
+    assert [prefix for prefix, _, _ in FakeClient.bucket_instance.calls] == [None]
+
+
+def test_inventory_prefetches_one_page_and_surfaces_later_listing_error(monkeypatch):
+    second_page_fetched = Event()
+    fetches = []
+
+    def pages():
+        fetches.append(1)
+        yield [FakeBlob("1/0/0"), FakeBlob("1/0/1")]
+        fetches.append(2)
+        second_page_fetched.set()
+        yield [FakeBlob("1/1/0")]
+        fetches.append(3)
+        raise BadRequest("failed fetching next page")
+
+    bucket = SimpleNamespace(list_blobs=lambda **kwargs: SimpleNamespace(pages=pages()))
+    monkeypatch.setattr(FakeClient, "bucket_instance", bucket)
+    monkeypatch.setattr(gcs.storage, "Client", FakeClient)
+
+    with closing(
+        gcs.list_source_objects(
+            bucket_name="tiles", prefix="", layout="z/x/y", level_filter=None, project=None
+        )
+    ) as objects:
+        assert next(objects).name == "1/0/0"
+        assert second_page_fetched.wait(5)
+        assert fetches == [1, 2]
+        assert next(objects).name == "1/0/1"
+        assert next(objects).name == "1/1/0"
+        with pytest.raises(gcs.GCSListingError, match="failed fetching next page"):
+            next(objects)
 
 
 @pytest.mark.parametrize("workers", [1, 2])

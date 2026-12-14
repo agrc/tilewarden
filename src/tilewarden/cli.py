@@ -6,7 +6,7 @@ import argparse
 import sys
 import webbrowser
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event, Thread
 from time import perf_counter
@@ -483,18 +483,21 @@ def run_inventory(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -
             bar_format="{desc}: {n:,.0f} objects [{elapsed}, {rate_fmt}]",
         )
         try:
-            inventory = build_inventory(
+            with closing(
                 list_source_objects(
                     bucket_name=args.bucket_name,
                     prefix=effective_prefix,
                     layout=effective_layout,
                     level_filter=level_filter,
                     project=args.project,
-                ),
-                layout=effective_layout,
-                level_filter=level_filter,
-                progress=_progress_update(inventory_progress),
-            )
+                )
+            ) as source_objects:
+                inventory = build_inventory(
+                    source_objects,
+                    layout=effective_layout,
+                    level_filter=level_filter,
+                    progress=_progress_update(inventory_progress),
+                )
         except LayoutParseError as exc:
             print(f"Invalid --layout: {exc}", file=stderr)
             return 2

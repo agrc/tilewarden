@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import batched, islice
@@ -26,6 +26,7 @@ from tilewarden.parsing import parse_blob_name, resolve_layout, resolve_prefix
 DISCOVERY_SAMPLE_SIZE = 50
 MAX_DELETE_WORKERS = 32
 MAX_DELETE_BATCH_SIZE = 100
+_INVENTORY_LIST_FIELDS = "items(name,timeCreated,updated,generation,size),nextPageToken"
 _RETRYABLE_BATCH_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
@@ -162,7 +163,7 @@ def list_source_objects(
     layout: str,
     level_filter: set[int] | None,
     project: str | None,
-) -> Iterator[SourceObject]:
+) -> Generator[SourceObject]:
     """Yield source object metadata from a GCS bucket using only list operations."""
 
     try:
@@ -173,13 +174,20 @@ def list_source_objects(
             layout=layout,
             level_filter=level_filter,
         )
-        if listing_prefixes is None:
-            yield from _source_objects_from_blobs(bucket.list_blobs(prefix=prefix or None))
-            return
-
-        for listing_prefix in listing_prefixes:
-            yield from _source_objects_from_blobs(bucket.list_blobs(prefix=listing_prefix))
-    except (DefaultCredentialsError, GoogleAPIError) as exc:
+        prefixes: list[str | None] = (
+            [prefix or None] if listing_prefixes is None else list(listing_prefixes)
+        )
+        pages = _inventory_pages(bucket, prefixes)
+        executor = ThreadPoolExecutor(max_workers=1)
+        try:
+            pending = executor.submit(next, pages, None)
+            while (page := pending.result()) is not None:
+                # Keep only one page ahead while the caller parses the current page.
+                pending = executor.submit(next, pages, None)
+                yield from _source_objects_from_blobs(page)
+        finally:
+            executor.shutdown(cancel_futures=True)
+    except (GoogleAuthError, GoogleAPIError, RequestException) as exc:
         raise GCSListingError(f"Could not list gs://{bucket_name}: {exc}") from exc
 
 
@@ -196,16 +204,25 @@ def discover_listing_parameters(
     try:
         client = storage.Client(project=project)
         bucket = client.bucket(bucket_name)
-        for blob in bucket.list_blobs(prefix=prefix or None, max_results=max_results):
+        for blob in bucket.list_blobs(
+            prefix=prefix or None, max_results=max_results, fields="items(name),nextPageToken"
+        ):
             discovered = _discover_listing_parameters(blob.name, layout)
             if discovered is not None:
                 return discovered
         return None
-    except (DefaultCredentialsError, GoogleAPIError) as exc:
+    except (GoogleAuthError, GoogleAPIError, RequestException) as exc:
         raise GCSListingError(f"Could not list gs://{bucket_name}: {exc}") from exc
 
 
-def _source_objects_from_blobs(blobs: Iterator[object]) -> Iterator[SourceObject]:
+def _inventory_pages(
+    bucket: storage.Bucket, prefixes: Iterable[str | None]
+) -> Iterator[Iterable[storage.Blob]]:
+    for prefix in prefixes:
+        yield from bucket.list_blobs(prefix=prefix, fields=_INVENTORY_LIST_FIELDS).pages
+
+
+def _source_objects_from_blobs(blobs: Iterable[storage.Blob]) -> Iterator[SourceObject]:
     for blob in blobs:
         yield SourceObject(
             name=blob.name,

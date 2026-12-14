@@ -36,6 +36,7 @@ def test_parse_level_filter_rejects_invalid_input(value):
         ("Terrain/5/10/12", "prefix/z/x/y", (5, 10, 12)),
         ("5/10/12.png", "z/x/y.ext", (5, 10, 12)),
         ("Terrain/5/10/12.jpg", "prefix/z/x/y.ext", (5, 10, 12)),
+        ("/Terrain//5/./10/12.jpg/", "prefix/z/x/y.ext", (5, 10, 12)),
         ("5/12/10", "z/y/x", (5, 10, 12)),
         ("Terrain/5/12/10", "prefix/z/y/x", (5, 10, 12)),
     ],

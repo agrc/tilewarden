@@ -32,7 +32,7 @@ def test_inventory_cli_writes_outputs_and_prints_summary(monkeypatch, tmp_path, 
         assert layout == "prefix/z/x/y"
         assert level_filter is None
         assert project == "proj"
-        return [
+        yield from (
             source_object("Terrain/0/0/0"),
             source_object(
                 "Terrain/1/0/0",
@@ -41,7 +41,7 @@ def test_inventory_cli_writes_outputs_and_prints_summary(monkeypatch, tmp_path, 
             ),
             source_object("Terrain/1/1/1"),
             source_object("Terrain/readme.txt"),
-        ]
+        )
 
     monkeypatch.setattr(
         cli,
@@ -194,12 +194,12 @@ def test_print_summary_formats_date_ranges_as_dates(tmp_path):
 
 def test_inventory_cli_progress_always_updates_listing_and_writing(monkeypatch, tmp_path, capsys):
     def fake_list_source_objects(*, bucket_name, prefix, layout, level_filter, project):
-        return [
+        yield from (
             source_object("Terrain/0/0/0"),
             source_object("Terrain/1/0/0"),
             source_object("Terrain/1/1/1"),
             source_object("Terrain/readme.txt"),
-        ]
+        )
 
     events = []
 
@@ -279,7 +279,7 @@ def test_inventory_cli_rejects_invalid_levels(tmp_path, capsys):
 
 def test_inventory_cli_writes_summary_when_no_matching_tiles(monkeypatch, tmp_path, capsys):
     def fake_list_source_objects(*, bucket_name, prefix, layout, level_filter, project):
-        return [source_object("metadata.json")]
+        yield source_object("metadata.json")
 
     monkeypatch.setattr(cli, "discover_listing_parameters", lambda **_kwargs: None)
     monkeypatch.setattr(cli, "list_source_objects", fake_list_source_objects)
@@ -307,7 +307,7 @@ def test_inventory_cli_uses_discovered_prefix_and_layout(monkeypatch, tmp_path, 
         assert prefix == "Terrain/"
         assert layout == "prefix/z/x/y"
         assert level_filter == {1}
-        return [source_object("Terrain/1/0/0")]
+        yield source_object("Terrain/1/0/0")
 
     monkeypatch.setattr(cli, "discover_listing_parameters", fake_discover_listing_parameters)
     monkeypatch.setattr(cli, "list_source_objects", fake_list_source_objects)
@@ -328,7 +328,7 @@ def test_inventory_cli_skips_discovery_when_layout_and_prefix_are_explicit(monke
     def fake_list_source_objects(*, bucket_name, prefix, layout, level_filter, project):
         assert prefix == "Terrain/"
         assert layout == "prefix/z/x/y"
-        return [source_object("Terrain/1/0/0")]
+        yield source_object("Terrain/1/0/0")
 
     monkeypatch.setattr(cli, "discover_listing_parameters", fake_discover_listing_parameters)
     monkeypatch.setattr(cli, "list_source_objects", fake_list_source_objects)
