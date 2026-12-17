@@ -13,7 +13,8 @@ from google.api_core.exceptions import (
     PreconditionFailed,
     from_http_response,
 )
-from google.auth.exceptions import DefaultCredentialsError, GoogleAuthError
+from google.auth.exceptions import GoogleAuthError
+from google.auth.transport.requests import Request
 from google.cloud import storage
 from google.cloud.storage.batch import Batch
 from google.cloud.storage.retry import DEFAULT_RETRY
@@ -79,8 +80,16 @@ def delete_source_objects(
 
     try:
         client = storage.Client(project=project)
+        client._credentials.before_request(Request(), "GET", "https://storage.googleapis.com/", {})
         bucket = client.bucket(bucket_name)
-    except (DefaultCredentialsError, GoogleAPIError) as exc:
+    except GoogleAuthError as exc:
+        message = (
+            f"Could not authenticate deletion for gs://{bucket_name}: {exc} "
+            "If using local Application Default Credentials, run "
+            "`gcloud auth application-default login`."
+        )
+        raise GCSDeletionError(message) from exc
+    except (GoogleAPIError, RequestException) as exc:
         message = f"Could not initialize deletion for gs://{bucket_name}: {exc}"
         raise GCSDeletionError(message) from exc
 

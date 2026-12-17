@@ -7,8 +7,10 @@ from io import StringIO
 from types import SimpleNamespace
 
 import pytest
+from google.auth.credentials import Credentials
+from google.auth.exceptions import RefreshError
 
-from tilewarden import cli
+from tilewarden import cleanup, cli, gcs
 from tilewarden.gcs import ListingParameters
 from tilewarden.inventory import SourceObject
 
@@ -702,6 +704,47 @@ def test_cleanup_apply_cli_requires_exact_automation_confirmation(monkeypatch, t
     assert applied == [(manifest_path, "proj", "abc123", "tiles", 1, 8, 100, 100)]
     assert "Deleted: 1" in captured.out
     assert "Generation mismatches: 0" in captured.out
+
+
+def test_cleanup_apply_cli_reports_expired_credentials_before_deletion(
+    monkeypatch, tmp_path, capsys
+):
+    class ExpiredCredentials(Credentials):
+        def refresh(self, request):
+            raise RefreshError("Reauthentication is needed.")
+
+    manifest_path = tmp_path / "cleanup-manifest.json"
+    manifest = {
+        "plan_id": "abc123",
+        "bucket": "tiles",
+        "level": 2,
+        "boundary_rule": "retain_intersecting_or_touching",
+        "candidates": [{"blob_name": f"tile/{i}", "generation": "100"} for i in range(101)],
+    }
+    monkeypatch.setattr(cli, "load_cleanup_manifest", lambda _: manifest)
+    monkeypatch.setattr(cleanup, "load_cleanup_manifest", lambda _: manifest)
+    client = SimpleNamespace(
+        _credentials=ExpiredCredentials(),
+        bucket=lambda _: pytest.fail("No deletion should be started"),
+    )
+    monkeypatch.setattr(gcs.storage, "Client", lambda **_: client)
+
+    exit_code = cli.main(
+        [
+            "cleanup",
+            "apply",
+            str(manifest_path),
+            "--yes",
+            "--confirm-bucket",
+            "tiles",
+            "--progress",
+            "never",
+        ]
+    )
+
+    assert exit_code == 1
+    assert "Reauthentication is needed" in capsys.readouterr().err
+    assert (tmp_path / "cleanup-audit.jsonl").read_text() == ""
 
 
 def test_cleanup_apply_cli_uses_performance_defaults():

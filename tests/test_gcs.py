@@ -7,7 +7,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from google.api_core.exceptions import BadRequest, NotFound, PreconditionFailed
-from google.auth.credentials import AnonymousCredentials
+from google.auth.credentials import AnonymousCredentials, Credentials
+from google.auth.exceptions import DefaultCredentialsError, RefreshError
 from requests import Request, Response
 
 from tilewarden import gcs
@@ -72,10 +73,11 @@ class FakeClient:
 
     def __init__(self, project=None):
         self.__class__.created_with_project = project
+        self._credentials = AnonymousCredentials()
 
     def bucket(self, bucket_name):
         self.bucket_name = bucket_name
-        return self.__class__.bucket_instance
+        return self.bucket_instance
 
 
 def test_list_source_objects_uses_storage_client_bucket_and_prefix(monkeypatch):
@@ -238,6 +240,80 @@ def test_delete_source_objects_uses_exact_names_and_generation_preconditions(mon
         ("missing", 101),
         ("replaced", 102),
     ]
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_delete_checks_credentials_before_starting_any_deletions(monkeypatch, workers):
+    class ExpiredCredentials(Credentials):
+        def refresh(self, request):
+            raise RefreshError("Reauthentication is needed.")
+
+    client = FakeClient()
+    client._credentials = ExpiredCredentials()
+    client.bucket_instance = FakeBucket()
+    monkeypatch.setattr(gcs.storage, "Client", lambda **_: client)
+    candidates = [{"blob_name": f"tile/{i}", "generation": "100"} for i in range(10)]
+
+    with pytest.raises(gcs.GCSDeletionError, match="Reauthentication is needed") as error:
+        list(
+            gcs.delete_source_objects(
+                bucket_name="tiles",
+                candidates=candidates,
+                project=None,
+                workers=workers,
+                batch_size=1,
+            )
+        )
+
+    assert "gcloud auth application-default login" in str(error.value)
+    assert client.bucket_instance.calls == []
+
+
+def test_delete_reports_missing_credentials_at_initialization(monkeypatch):
+    def missing_credentials(**_kwargs):
+        raise DefaultCredentialsError("No credentials found.")
+
+    monkeypatch.setattr(gcs.storage, "Client", missing_credentials)
+
+    with pytest.raises(gcs.GCSDeletionError, match="No credentials found") as error:
+        list(
+            gcs.delete_source_objects(
+                bucket_name="tiles",
+                candidates=[{"blob_name": "tile/0", "generation": "100"}],
+                project=None,
+            )
+        )
+
+    assert "gcloud auth application-default login" in str(error.value)
+
+
+def test_delete_refreshes_credentials_before_deleting(monkeypatch):
+    class RefreshableCredentials(Credentials):
+        def refresh(self, request):
+            self.token = "refreshed"
+
+    credentials = RefreshableCredentials()
+
+    class AuthenticatedBucket(FakeBucket):
+        def delete_blob(self, blob_name, *, if_generation_match):
+            assert credentials.token == "refreshed"
+            super().delete_blob(blob_name, if_generation_match=if_generation_match)
+
+    client = FakeClient()
+    client._credentials = credentials
+    client.bucket_instance = AuthenticatedBucket()
+    monkeypatch.setattr(gcs.storage, "Client", lambda **_: client)
+
+    results = list(
+        gcs.delete_source_objects(
+            bucket_name="tiles",
+            candidates=[{"blob_name": "tile/0", "generation": "100"}],
+            project=None,
+        )
+    )
+
+    assert [result.outcome for result in results] == ["deleted"]
+    assert client.bucket_instance.calls == [("tile/0", 100)]
 
 
 def test_parallel_deletion_only_starts_a_bounded_window_before_audit(monkeypatch):
